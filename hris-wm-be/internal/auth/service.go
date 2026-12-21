@@ -17,7 +17,7 @@ import (
 	"hris-wm-be/internal/storage"
 )
 
-const AccessTTL = 3 * time.Hour
+const AccessTTL = 6 * time.Hour
 const RefreshTTL = 7 * 24 * time.Hour
 const issuer = "hris-wm"
 

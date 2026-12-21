@@ -99,14 +99,7 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
     if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) return fail(405, "Method tidak didukung.");
     let token = jar.get("hris_access")?.value;
     let rotated: Tokens | undefined;
-    const refreshSession = async (): Promise<Tokens | null> => {
-      const refreshToken = jar.get("hris_refresh")?.value;
-      if (!refreshToken) return null;
-      const response = await callBackend("auth/refresh", "POST", undefined, { refreshToken });
-      if (!response.ok) return null;
-      const envelope = await response.json() as Envelope<Tokens>;
-      return envelope.data ?? null;
-    };
+    const refreshSession = () => refreshWithToken(jar.get("hris_refresh")?.value);
     if (!token) {
       rotated = await refreshSession() ?? undefined;
       if (!rotated) {

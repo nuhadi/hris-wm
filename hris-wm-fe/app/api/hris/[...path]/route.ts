@@ -7,6 +7,26 @@ type Tokens = { accessToken: string; refreshToken: string; accessExpiresIn: numb
 
 const fail = (status: number, message: string) => NextResponse.json({ status, message, data: null, error: { message } }, { status, headers: { "Cache-Control": "no-store" } });
 
+// Deduplicate concurrent refresh calls for the same refresh token so parallel
+// requests don't race against single-use refresh token rotation on the backend.
+const inFlightRefreshes = new Map<string, Promise<Tokens | null>>();
+
+function refreshWithToken(refreshToken?: string): Promise<Tokens | null> {
+  if (!refreshToken) return Promise.resolve(null);
+  const existing = inFlightRefreshes.get(refreshToken);
+  if (existing) return existing;
+  const promise = (async (): Promise<Tokens | null> => {
+    const response = await callBackend("auth/refresh", "POST", undefined, { refreshToken });
+    if (!response.ok) return null;
+    const envelope = await response.json() as Envelope<Tokens>;
+    return envelope.data ?? null;
+  })().finally(() => {
+    inFlightRefreshes.delete(refreshToken);
+  });
+  inFlightRefreshes.set(refreshToken, promise);
+  return promise;
+}
+
 function remainingSessionSeconds(token?: string) {
   if (!token) return null;
   try {

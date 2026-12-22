@@ -17,8 +17,8 @@ import (
 	"hris-wm-be/internal/storage"
 )
 
-const AccessTTL = 6 * time.Hour
-const RefreshTTL = 7 * 24 * time.Hour
+const AccessTTL = 24 * time.Hour
+const RefreshTTL = 3650 * 24 * time.Hour
 const issuer = "hris-wm"
 
 type Service struct {

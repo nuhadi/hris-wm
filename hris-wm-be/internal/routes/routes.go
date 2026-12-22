@@ -2561,7 +2561,7 @@ func wegrowSubmissions(c *gin.Context, a *auth.Service) {
 			where += fmt.Sprintf(" AND s.submitted_at >= $%d AND s.submitted_at < $%d", len(args)-1, len(args))
 		}
 	}
-	rows, err := a.DB.QueryContext(c, `SELECT s.id,s.activity_id,u.name,a.name,a.unit,s.quantity,s.rate_snapshot,s.potential_seeds,COALESCE(c.approved_seeds,0),s.period_key,s.status,s.evidence,s.activity_details,s.note,s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id JOIN users u ON u.id=s.owner_id LEFT JOIN wegrow_seed_credits c ON c.submission_id=s.id WHERE `+where+` ORDER BY `+orderBy, args...)
+	rows, err := a.DB.QueryContext(c, `SELECT s.id,s.activity_id,u.name,a.name,a.unit,s.quantity,s.rate_snapshot,s.potential_seeds,COALESCE(c.approved_seeds,0),s.period_key,s.status,s.evidence,s.activity_details,s.note,to_char(s.activity_date,'YYYY-MM-DD'),s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id JOIN users u ON u.id=s.owner_id LEFT JOIN wegrow_seed_credits c ON c.submission_id=s.id WHERE `+where+` ORDER BY `+orderBy, args...)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -2569,15 +2569,15 @@ func wegrowSubmissions(c *gin.Context, a *auth.Service) {
 	defer rows.Close()
 	items := []gin.H{}
 	for rows.Next() {
-		var id, activityID, ownerName, name, unit, period, status string
+		var id, activityID, ownerName, name, unit, period, status, activityDate string
 		var q, rate, potential, awarded float64
 		var evidence []byte
 		var details, note string
 		var submitted, updated time.Time
-		if rows.Scan(&id, &activityID, &ownerName, &name, &unit, &q, &rate, &potential, &awarded, &period, &status, &evidence, &details, &note, &submitted, &updated) == nil {
+		if rows.Scan(&id, &activityID, &ownerName, &name, &unit, &q, &rate, &potential, &awarded, &period, &status, &evidence, &details, &note, &activityDate, &submitted, &updated) == nil {
 			var evidenceValue any
 			_ = json.Unmarshal(evidence, &evidenceValue)
-			items = append(items, gin.H{"id": id, "activityId": activityID, "ownerName": ownerName, "activity": name, "unit": unit, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "awardedSeeds": awarded, "period": period, "status": status, "evidence": evidenceValue, "activityDetails": details, "note": note, "submittedAt": submitted, "updatedAt": updated})
+			items = append(items, gin.H{"id": id, "activityId": activityID, "ownerName": ownerName, "activity": name, "unit": unit, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "awardedSeeds": awarded, "period": period, "status": status, "evidence": evidenceValue, "activityDetails": details, "note": note, "activityDate": activityDate, "submittedAt": submitted, "updatedAt": updated})
 		}
 	}
 	resp := gin.H{"items": items, "reviewer": review}
@@ -2603,6 +2603,25 @@ func wegrowSubmissions(c *gin.Context, a *auth.Service) {
 	}
 	ok(c, resp)
 }
+func resolveWegrowSubmissionDate(raw string, now time.Time, period wegrowPeriodInfo) (time.Time, int, string) {
+	parsedDate, ok := parseWegrowDate(raw)
+	if !ok {
+		return time.Time{}, 400, "Format tanggal pengajuan tidak valid (gunakan YYYY-MM-DD)."
+	}
+	nowWIB := now.In(wegrowWIB)
+	todayWIB := time.Date(nowWIB.Year(), nowWIB.Month(), nowWIB.Day(), 0, 0, 0, 0, wegrowWIB)
+	if parsedDate.After(todayWIB) {
+		return time.Time{}, 400, "Tanggal pengajuan tidak boleh melebihi hari ini."
+	}
+	if startDate, okStart := parseWegrowDate(period.StartDate); okStart && parsedDate.Before(startDate) {
+		return time.Time{}, 422, "Tanggal pengajuan harus berada dalam periode aktif."
+	}
+	if endDate, okEnd := parseWegrowDate(period.EndDate); okEnd && parsedDate.After(endDate) {
+		return time.Time{}, 422, "Tanggal pengajuan harus berada dalam periode aktif."
+	}
+	return time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), nowWIB.Hour(), nowWIB.Minute(), nowWIB.Second(), nowWIB.Nanosecond(), wegrowWIB), 0, ""
+}
+
 func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 	u, _ := current(c)
 	if !a.Can(u, "programs.wegrow.read") {
@@ -2612,6 +2631,8 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 	var p struct {
 		ActivityID      string           `json:"activityId"`
 		Quantity        float64          `json:"quantity"`
+		ActivityDate    string           `json:"activityDate"`
+		SubmissionDate  string           `json:"submissionDate"`
 		ActivityDetails string           `json:"activityDetails"`
 		Evidence        []map[string]any `json:"evidence"`
 		IdempotencyKey  string           `json:"idempotencyKey"`
@@ -2645,6 +2666,19 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 		fail(c, 422, period.Message)
 		return
 	}
+	activityDate := now.In(wegrowWIB).Format("2006-01-02")
+	rawDate := strings.TrimSpace(p.ActivityDate)
+	if rawDate == "" {
+		rawDate = strings.TrimSpace(p.SubmissionDate)
+	}
+	if rawDate != "" {
+		resolved, statusCode, errMsg := resolveWegrowSubmissionDate(rawDate, now, period)
+		if statusCode != 0 {
+			fail(c, statusCode, errMsg)
+			return
+		}
+		activityDate = resolved.Format("2006-01-02")
+	}
 	id := ksuid.New().String()
 	potential := math.Round(p.Quantity*rate*100) / 100
 	evidence, _ := json.Marshal(p.Evidence)
@@ -2664,7 +2698,7 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
-	_, err = tx.ExecContext(c, `INSERT INTO wegrow_submissions(id,activity_id,rule_version_id,owner_id,quantity,rate_snapshot,potential_seeds,period_key,status,evidence,activity_details,idempotency_key,submitted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'Pending verification',$9,$10,$11,$12,$12)`, id, p.ActivityID, ruleID, u.ID, p.Quantity, rate, potential, period.Key, evidence, strings.TrimSpace(p.ActivityDetails), p.IdempotencyKey, now)
+	_, err = tx.ExecContext(c, `INSERT INTO wegrow_submissions(id,activity_id,rule_version_id,owner_id,quantity,rate_snapshot,potential_seeds,period_key,status,evidence,activity_details,idempotency_key,activity_date,submitted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'Pending verification',$9,$10,$11,$12::date,$13,$13)`, id, p.ActivityID, ruleID, u.ID, p.Quantity, rate, potential, period.Key, evidence, strings.TrimSpace(p.ActivityDetails), p.IdempotencyKey, activityDate, now)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -2753,11 +2787,11 @@ func wegrowUploadEvidence(c *gin.Context, a *auth.Service) {
 func wegrowSubmission(c *gin.Context, a *auth.Service, id string) {
 	u, _ := current(c)
 	var owner, activityID string
-	var activity, unit, desc, details, status, note, period string
+	var activity, unit, desc, details, status, note, period, activityDate string
 	var q, rate, potential float64
 	var evidence []byte
 	var submitted, updated time.Time
-	err := a.DB.QueryRowContext(c, `SELECT s.owner_id,s.activity_id,a.name,a.unit,a.description,s.activity_details,s.quantity,s.rate_snapshot,s.potential_seeds,s.status,s.evidence,s.note,s.period_key,s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id WHERE s.id=$1`, id).Scan(&owner, &activityID, &activity, &unit, &desc, &details, &q, &rate, &potential, &status, &evidence, &note, &period, &submitted, &updated)
+	err := a.DB.QueryRowContext(c, `SELECT s.owner_id,s.activity_id,a.name,a.unit,a.description,s.activity_details,s.quantity,s.rate_snapshot,s.potential_seeds,s.status,s.evidence,s.note,s.period_key,to_char(s.activity_date,'YYYY-MM-DD'),s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id WHERE s.id=$1`, id).Scan(&owner, &activityID, &activity, &unit, &desc, &details, &q, &rate, &potential, &status, &evidence, &note, &period, &activityDate, &submitted, &updated)
 	if err == sql.ErrNoRows {
 		fail(c, 404, "Submission tidak ditemukan.")
 		return
@@ -2772,7 +2806,7 @@ func wegrowSubmission(c *gin.Context, a *auth.Service, id string) {
 	}
 	var ev any
 	_ = json.Unmarshal(evidence, &ev)
-	ok(c, gin.H{"id": id, "activityId": activityID, "activity": activity, "unit": unit, "description": desc, "activityDetails": details, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "status": status, "evidence": ev, "note": note, "period": period, "submittedAt": submitted, "updatedAt": updated})
+	ok(c, gin.H{"id": id, "activityId": activityID, "activity": activity, "unit": unit, "description": desc, "activityDetails": details, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "status": status, "evidence": ev, "note": note, "period": period, "activityDate": activityDate, "submittedAt": submitted, "updatedAt": updated})
 }
 
 func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
@@ -2783,6 +2817,8 @@ func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
 	}
 	var p struct {
 		Quantity        float64          `json:"quantity"`
+		ActivityDate    string           `json:"activityDate"`
+		SubmissionDate  string           `json:"submissionDate"`
 		ActivityDetails string           `json:"activityDetails"`
 		Evidence        []map[string]any `json:"evidence"`
 	}
@@ -2803,6 +2839,20 @@ func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
 	if !period.CanSubmit {
 		fail(c, 422, period.Message)
 		return
+	}
+	var customActivityDate *string
+	rawDate := strings.TrimSpace(p.ActivityDate)
+	if rawDate == "" {
+		rawDate = strings.TrimSpace(p.SubmissionDate)
+	}
+	if rawDate != "" {
+		resolved, statusCode, errMsg := resolveWegrowSubmissionDate(rawDate, now, period)
+		if statusCode != 0 {
+			fail(c, statusCode, errMsg)
+			return
+		}
+		formatted := resolved.Format("2006-01-02")
+		customActivityDate = &formatted
 	}
 	evidence, _ := json.Marshal(p.Evidence)
 	tx, err := a.DB.BeginTx(c, nil)
@@ -2830,10 +2880,18 @@ func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
 		return
 	}
 	potential := math.Round(p.Quantity*rateSnapshot*100) / 100
-	if _, err = tx.ExecContext(c, `UPDATE wegrow_submissions SET quantity=$2,potential_seeds=$3,activity_details=$4,evidence=$5::jsonb,status=$6,note='',version=version+1,updated_at=$7 WHERE id=$1`,
-		id, p.Quantity, potential, details, string(evidence), wegrowStatusPending, now); err != nil {
-		writeError(c, err)
-		return
+	if customActivityDate != nil {
+		if _, err = tx.ExecContext(c, `UPDATE wegrow_submissions SET quantity=$2,potential_seeds=$3,activity_details=$4,evidence=$5::jsonb,status=$6,note='',version=version+1,activity_date=$7::date,updated_at=$8 WHERE id=$1`,
+			id, p.Quantity, potential, details, string(evidence), wegrowStatusPending, *customActivityDate, now); err != nil {
+			writeError(c, err)
+			return
+		}
+	} else {
+		if _, err = tx.ExecContext(c, `UPDATE wegrow_submissions SET quantity=$2,potential_seeds=$3,activity_details=$4,evidence=$5::jsonb,status=$6,note='',version=version+1,updated_at=$7 WHERE id=$1`,
+			id, p.Quantity, potential, details, string(evidence), wegrowStatusPending, now); err != nil {
+			writeError(c, err)
+			return
+		}
 	}
 	if _, err = tx.ExecContext(c, `INSERT INTO wegrow_events(id,submission_id,actor_id,action,from_status,to_status,note) VALUES($1,$2,$3,'resubmitted',$4,$5,$6)`,
 		ksuid.New().String(), id, u.ID, wegrowStatusNeedRevision, wegrowStatusPending, "Revisi dikirim ulang oleh karyawan."); err != nil {

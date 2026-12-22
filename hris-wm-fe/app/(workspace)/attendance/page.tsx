@@ -410,6 +410,7 @@ export default function AttendancePage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const clockKeys = useRef<Record<string, string>>({});
+  const autoScanHandled = useRef(false);
   const [correction, setCorrection] = useState({ workDate: dayNow(), type: "IN" as "IN" | "OUT" | "BOTH", requestedTime: "09:00", requestedOutTime: "17:00", reason: "" });
   const isMobile = useIsMobile();
   const can = (permission: string) => !!user?.permissions.includes(permission);
@@ -740,6 +741,16 @@ export default function AttendancePage() {
   const isOvernightOpen = !!yesterdayShift && !yesterdayShift.off && yesterdayShift.end < yesterdayShift.start && yesterdayEvents.some(item => item.type === "IN") && !yesterdayEvents.some(item => item.type === "OUT") && (!todayShift || todayShift.off || timeNowWIB() < todayShift.start);
   const actionType: "IN" | "OUT" = isOvernightOpen ? "OUT" : hasIn ? "OUT" : "IN";
   const canClock = !busy && (isOvernightOpen || (!hasOut && !!todayShift && !todayShift.off));
+  useEffect(() => {
+    if (autoScanHandled.current || !personalAccess || !currentAttendance) return;
+    const scanParam = new URLSearchParams(window.location.search).get("scan");
+    if (scanParam !== "IN" && scanParam !== "OUT") return;
+    autoScanHandled.current = true;
+    window.history.replaceState(null, "", "/attendance");
+    if (canClock) {
+      void startScan(actionType);
+    }
+  });
   if (!user) {
     return (
       <main className="attendance-page">
@@ -787,7 +798,7 @@ export default function AttendancePage() {
           </button>
         </div>
         <small className="attendance-clock-hint">Scan QR branch dengan kamera untuk validasi lokasi sebelum konfirmasi clock.</small>
-      </section><section className="attendance-request-banner"><div className="attendance-request-copy"><div><h2>Attendance Request</h2><p>Ajukan permintaan kehadiran seperti cuti, izin, atau penyesuaian.</p></div></div>{can("attendance.correct") && <button type="button" className="btn" onClick={() => { setError(""); setRequestOpen(true); }}>+ <span>Request Attendance</span></button>}</section><AttendanceHistoryCalendar month={month} setMonth={setMonth} shifts={me?.shifts ?? []} events={me?.events ?? []} corrections={me?.corrections ?? []} loading={meLoading} error={meError} onRetry={() => void load()} canRequest={can("attendance.correct")} onRequestCorrection={(workDate, type) => { setError(""); setCorrection(prev => ({ ...prev, workDate, type })); setRequestOpen(true); }} onViewRequests={() => setTab("myRequests")} /></div>}
+      </section><section className="attendance-request-banner"><div className="attendance-request-copy"><div><div className="attendance-request-title-row"><h2>Attendance Request</h2><span className="attendance-timezone">WIB</span></div><p>Ajukan permintaan kehadiran seperti cuti, izin, atau penyesuaian.</p></div></div>{can("attendance.correct") && <button type="button" className="btn" onClick={() => { setError(""); setRequestOpen(true); }}>+ <span>Request Attendance</span></button>}</section><AttendanceHistoryCalendar month={month} setMonth={setMonth} shifts={me?.shifts ?? []} events={me?.events ?? []} corrections={me?.corrections ?? []} loading={meLoading} error={meError} onRetry={() => void load()} canRequest={can("attendance.correct")} onRequestCorrection={(workDate, type) => { setError(""); setCorrection(prev => ({ ...prev, workDate, type })); setRequestOpen(true); }} onViewRequests={() => setTab("myRequests")} /></div>}
     {personalAccess && tab === "myshift" && <section className="panel attendance-history-calendar"><div className="attendance-history-heading"><div><h2>My Shift</h2><p>Lihat jadwal shift Anda di kalender.</p></div><div className="attendance-history-controls"><label aria-label="Bulan"><input type="month" value={shiftMonth} onChange={event => event.target.value && setShiftMonth(event.target.value)} /></label><span className="attendance-timezone">WIB</span></div></div><ShiftCalendar month={shiftMonth} shifts={ownShifts} /></section>}
     {personalAccess && tab === "myRequests" && (() => {
       const allMine = me?.corrections ?? [];
@@ -869,7 +880,7 @@ export default function AttendancePage() {
         <button type="button" className="btn sm" onClick={() => { setRequestStatus("all"); setRequestDraftStatus("all"); setRequestQuery(""); }}>Reset</button>
       </div>
       <section className="panel ps-table-card attendance-request-list" key={tab}>
-        <AttendanceTable rows={(tab === "requests" ? queue : me?.corrections ?? []).filter(item => requestStatus === "all" || item.status === requestStatus)} query={requestQuery} searchText={item => [item.employeeName, item.employeeId, item.workDate, item.reason, item.status].join(" ")} empty="Belum ada attendance request." head={<thead><tr>{tab === "requests" && <th>Employee</th>}<th>Attendance Date</th><th>Request</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>} renderRow={item => <tr key={item.id}>{tab === "requests" && <td>{item.employeeName}</td>}<td>{item.workDate}</td><td>{item.type} · {item.requestedTime}</td><td>{item.reason}</td><td>{item.status}</td><td><div className="attendance-row-actions">{tab === "requests" && isHR && !isAdmin && item.status === "Pending" && item.employeeId !== user?.id ? <button type="button" className="btn sm primary" onClick={() => { setError(""); setReviewNote(""); setReviewItem(item); }}>Review</button> : null}<button type="button" className="btn sm" onClick={() => void openHistoryModal(item)}>Lihat riwayat</button></div></td></tr>} />
+        <AttendanceTable rows={(tab === "requests" ? queue : me?.corrections ?? []).filter(item => requestStatus === "all" || item.status === requestStatus)} query={requestQuery} searchText={item => [item.employeeName, item.employeeId, item.workDate, item.reason, item.status].join(" ")} empty="Belum ada attendance request." head={<thead><tr>{tab === "requests" && <th>Employee</th>}<th>Attendance Date</th><th>Request</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>} renderRow={item => <tr key={item.id}>{tab === "requests" && <td>{item.employeeName}</td>}<td>{item.workDate}</td><td>{item.type} · {item.requestedTime} WIB</td><td>{item.reason}</td><td>{item.status}</td><td><div className="attendance-row-actions">{tab === "requests" && isHR && !isAdmin && item.status === "Pending" && item.employeeId !== user?.id ? <button type="button" className="btn sm primary" onClick={() => { setError(""); setReviewNote(""); setReviewItem(item); }}>Review</button> : null}<button type="button" className="btn sm" onClick={() => void openHistoryModal(item)}>Lihat riwayat</button></div></td></tr>} />
       </section>
     </>}
     {managementAccess && tab === "schedule" && <ShiftPlanner month={month} setMonth={setMonth} branches={branches} employees={employees} shifts={shifts} periods={periods} busy={busy} actionError={error} canEdit={can("attendance.manage")} act={act} today={today} />}

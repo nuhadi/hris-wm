@@ -915,7 +915,7 @@
   width: 100%;
   color: #112a55;
   background: #ffffff;
-  font-size: 14px;
+  font-size: 16px;
   min-height: 44px;
 }
 .ps-password-wrap {
@@ -2231,15 +2231,14 @@
 
 /* Attendance History & Shift Planner Filters */
 .admin.admin-ui.hris-admin .a86-filter {
-  display: flex !important;
-  flex-wrap: wrap;
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
   gap: 10px;
   max-width: 560px;
 }
 .admin.admin-ui.hris-admin .a86-filter label {
-  flex: 1 1 180px;
-  min-width: 150px;
+  min-width: 0;
 }
 .admin.admin-ui.hris-admin .a86-filter :is(input, select) {
   height: 38px !important;
@@ -2764,6 +2763,7 @@
 }
 .a77-camera {
   position: relative;
+  width: min(100%, calc(48dvh / 1.05));
   aspect-ratio: 1 / 1.05;
   max-height: 48dvh;
   background: #26364d;
@@ -2771,7 +2771,7 @@
   overflow: hidden;
   display: grid;
   place-items: center;
-  margin: 20px 0 16px;
+  margin: 20px auto 16px;
 }
 .a77-camera video {
   position: absolute;

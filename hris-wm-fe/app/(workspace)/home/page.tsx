@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AdminIcon } from "@/components/admin-ui";
+import { AttendanceClockOverlay, useAttendanceClockFlow } from "@/components/attendance-clock-flow";
 import { api, type User } from "@/lib/api";
 import { useIsMobile } from "@/lib/use-is-mobile";
 
@@ -139,6 +140,8 @@ export default function HomePage() {
   useEffect(() => {
     void load();
   }, []);
+
+  const clock = useAttendanceClockFlow(load);
 
   const perms = new Set(user?.permissions ?? []);
   const canDirectory = perms.has("directory.employees.read");
@@ -285,15 +288,17 @@ export default function HomePage() {
               </div>
             </div>
             {canClock ? (
-              <Link
-                href="/attendance"
+              <button
+                type="button"
                 className="btn primary a77-main-btn"
+                disabled={clock.busy}
+                onClick={() => void clock.startScan(isOvernightOpen || todayIn ? "OUT" : "IN")}
               >
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 12h18" />
                 </svg>
-                <span>{nextClockLabel}</span>
-              </Link>
+                <span>{clock.busy ? "Memproses…" : nextClockLabel}</span>
+              </button>
             ) : (
               <button
                 type="button"
@@ -385,6 +390,7 @@ export default function HomePage() {
           <p>Menus will appear when access is granted.</p>
         </div>
       )}
+      <AttendanceClockOverlay flow={clock} doneLabel="Back to Home" />
     </section>
   );
 }

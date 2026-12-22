@@ -21,6 +21,7 @@ type Row = {
   quantity: number;
   potentialSeeds: number;
   status: string;
+  activityDate?: string;
   submittedAt: string;
   activityDetails?: string;
   note?: string;
@@ -363,7 +364,7 @@ export default function WeGrowReview() {
                           <th>Aktivitas</th>
                           <th>Potensi Seeds</th>
                           <th>Status</th>
-                          <th>Tanggal</th>
+                          <th>Activity Date</th>
                           <th>Action</th>
                         </tr>
                       </thead>
@@ -388,8 +389,10 @@ export default function WeGrowReview() {
                             <td data-label="Status">
                               <WeGrowStatusBadge status={r.status} />
                             </td>
-                            <td data-label="Tanggal">
-                              {new Date(r.submittedAt).toLocaleDateString("id-ID")}
+                            <td data-label="Activity Date">
+                              {new Date(
+                                r.activityDate ? `${r.activityDate}T12:00:00+07:00` : r.submittedAt
+                              ).toLocaleDateString("id-ID")}
                             </td>
                             <td data-label="Action">
                               <button
@@ -581,8 +584,12 @@ function Detail({
               <strong>{detail.activity}</strong>
             </div>
             <div className="split">
-              <span>Submission date</span>
-              <strong>{new Date(detail.submittedAt).toLocaleDateString("id-ID")}</strong>
+              <span>Activity date</span>
+              <strong>
+                {new Date(
+                  detail.activityDate ? `${detail.activityDate}T12:00:00+07:00` : detail.submittedAt
+                ).toLocaleDateString("id-ID")}
+              </strong>
             </div>
             <div className="split">
               <span>Quantity</span>

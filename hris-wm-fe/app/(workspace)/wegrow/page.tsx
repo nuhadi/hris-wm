@@ -37,6 +37,7 @@ type Submission = {
   potentialSeeds: number;
   awardedSeeds?: number;
   status: string;
+  activityDate?: string;
   submittedAt: string;
   activityDetails?: string;
   note?: string;
@@ -110,6 +111,27 @@ function formatIsoDate(iso?: string) {
   const [y, m, d] = iso.split("-").map(Number);
   if (!y || !m || !d) return iso;
   return `${d} ${MONTHS_ID[m - 1] ?? m} ${y}`;
+}
+
+function todayIsoWIB() {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function isoDateWIB(value?: string) {
+  if (!value) return todayIsoWIB();
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return todayIsoWIB();
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(parsed);
 }
 
 function periodStatusLabel(status?: string) {
@@ -192,6 +214,7 @@ export default function WeGrowPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [quantity, setQuantity] = useState("1");
+  const [submissionDate, setSubmissionDate] = useState(todayIsoWIB);
   const [details, setDetails] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [message, setMessage] = useState("");
@@ -414,6 +437,7 @@ export default function WeGrowPage() {
     setEditingSubmission(null);
     setRetainedEvidence([]);
     setQuantity("1");
+    setSubmissionDate(todayIsoWIB());
     setDetails("");
     setFiles([]);
     setSelected(activity);
@@ -442,6 +466,7 @@ export default function WeGrowPage() {
     setEditingSubmission(sub);
     setRetainedEvidence(Array.isArray(sub.evidence) ? sub.evidence : []);
     setQuantity(String(sub.quantity || 1));
+    setSubmissionDate(sub.activityDate || isoDateWIB(sub.submittedAt));
     setDetails(sub.activityDetails || "");
     setFiles([]);
     setSelected(matched);
@@ -460,6 +485,7 @@ export default function WeGrowPage() {
       setEditingSubmission(null);
       setRetainedEvidence([]);
       setQuantity("1");
+      setSubmissionDate(todayIsoWIB());
       setDetails("");
       setFiles([]);
       setSelected(first);
@@ -474,6 +500,15 @@ export default function WeGrowPage() {
         activePeriod?.message ||
         "Pengajuan tidak dapat dikirim karena periode aktif belum mulai atau sudah berakhir."
       );
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(submissionDate)) {
+      return "Tanggal pengajuan wajib dipilih.";
+    }
+    if (submissionDate > todayIsoWIB()) {
+      return "Tanggal pengajuan tidak boleh melebihi hari ini.";
+    }
+    if (activePeriod && (submissionDate < activePeriod.startDate || submissionDate > activePeriod.endDate)) {
+      return `Tanggal pengajuan harus berada dalam periode aktif (${formatIsoDate(activePeriod.startDate)} – ${formatIsoDate(activePeriod.endDate)}).`;
     }
     const total = files.reduce((n, f) => n + f.size, 0);
     if (!Number(quantity) || Number(quantity) <= 0 || !Number.isInteger(Number(quantity))) {
@@ -519,6 +554,7 @@ export default function WeGrowPage() {
       if (editingSubmission) {
         await api(`wegrow/submissions/${editingSubmission.id}/resubmit`, "POST", {
           quantity: Number(quantity),
+          activityDate: submissionDate,
           activityDetails: details.trim(),
           evidence: [...retainedEvidence, ...uploaded],
         });
@@ -527,6 +563,7 @@ export default function WeGrowPage() {
         await api("wegrow/submissions", "POST", {
           activityId: selected.id,
           quantity: Number(quantity),
+          activityDate: submissionDate,
           activityDetails: details.trim(),
           idempotencyKey: crypto.randomUUID(),
           evidence: uploaded,
@@ -1002,7 +1039,7 @@ export default function WeGrowPage() {
               <table className="wg-responsive-table">
                 <thead>
                   <tr>
-                    <th>Submission Date</th>
+                    <th>Activity Date</th>
                     <th>Activity</th>
                     <th>Quantity</th>
                     <th>Estimated / Awarded Seeds</th>
@@ -1029,8 +1066,8 @@ export default function WeGrowPage() {
                         }
                       }}
                     >
-                      <td data-label="Submission Date">
-                        {new Date(s.submittedAt).toLocaleDateString("id-ID")}
+                      <td data-label="Activity Date">
+                        {new Date(`${s.activityDate || isoDateWIB(s.submittedAt)}T12:00:00+07:00`).toLocaleDateString("id-ID")}
                       </td>
                       <td data-label="Activity">{s.activity}</td>
                       <td data-label="Quantity">
@@ -1273,9 +1310,23 @@ export default function WeGrowPage() {
               </div>
               <div className="form-grid">
                 <div className="form-field">
-                  <label>Submission date</label>
-                  <input className="field" value="Otomatis saat dikirim" disabled />
-                  <small className="muted">Tanggal tidak bisa dipilih atau diubah</small>
+                  <label>
+                    Activity date <span className="required">*</span>
+                  </label>
+                  <input
+                    className="field"
+                    type="date"
+                    value={submissionDate}
+                    min={activePeriod?.startDate}
+                    max={
+                      activePeriod?.endDate && activePeriod.endDate < todayIsoWIB()
+                        ? activePeriod.endDate
+                        : todayIsoWIB()
+                    }
+                    onChange={(e) => setSubmissionDate(e.target.value)}
+                    required
+                  />
+                  <small className="muted">Pilih tanggal aktivitas atau pengajuan</small>
                 </div>
                 <div className="form-field">
                   <label>
@@ -1393,7 +1444,7 @@ export default function WeGrowPage() {
               <div>
                 <p className="eyebrow">KONFIRMASI SUBMISSION</p>
                 <h2>Confirm submission</h2>
-                <p>Tanggal pengajuan ditetapkan otomatis oleh server saat Anda mengirim.</p>
+                <p>Periksa kembali detail dan tanggal pengajuan sebelum Anda mengirim.</p>
               </div>
               <button className="close" onClick={() => setConfirmOpen(false)} aria-label="Tutup">
                 ×
@@ -1403,15 +1454,8 @@ export default function WeGrowPage() {
               <dl className="wegrow-detail">
                 <dt>Activity</dt>
                 <dd>{selected.name}</dd>
-                <dt>Submission date</dt>
-                <dd>
-                  {new Date().toLocaleDateString("id-ID", {
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric",
-                  })}{" "}
-                  (otomatis oleh server)
-                </dd>
+                <dt>Activity date</dt>
+                <dd>{formatIsoDate(submissionDate)}</dd>
                 <dt>Category</dt>
                 <dd>{selected.category}</dd>
                 <dt>Quantity</dt>
@@ -1461,8 +1505,8 @@ export default function WeGrowPage() {
             </div>
             <div className="modal-body">
               <dl className="wegrow-detail">
-                <dt>Tanggal</dt>
-                <dd>{new Date(detail.submittedAt).toLocaleDateString("id-ID")}</dd>
+                <dt>Activity date</dt>
+                <dd>{new Date(`${detail.activityDate || isoDateWIB(detail.submittedAt)}T12:00:00+07:00`).toLocaleDateString("id-ID")}</dd>
                 <dt>Jumlah</dt>
                 <dd>
                   {fmtSeeds(detail.quantity)} {detail.unit || "activity"}

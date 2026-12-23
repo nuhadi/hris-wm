@@ -177,7 +177,9 @@ func attendancePublishPeriod(c *gin.Context, a *auth.Service) {
 		return
 	}
 	_, err = tx.ExecContext(c, `INSERT INTO attendance_published_shifts SELECT s.* FROM attendance_shifts s WHERE s.branch_id=$1 AND s.work_date>=$2::date AND s.work_date<($2::date+interval '1 month') AND s.source<>'fixed'
-	 AND NOT EXISTS(SELECT 1 FROM attendance_events ev WHERE ev.employee_id=s.employee_id AND ev.work_date=s.work_date)`, branch, month)
+	 AND NOT EXISTS(SELECT 1 FROM attendance_events ev WHERE ev.employee_id=s.employee_id AND ev.work_date=s.work_date)
+	 ON CONFLICT(employee_id,work_date) DO UPDATE SET branch_id=EXCLUDED.branch_id,start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at,version=EXCLUDED.version,source=EXCLUDED.source
+	 WHERE NOT EXISTS(SELECT 1 FROM attendance_events ev WHERE ev.employee_id=attendance_published_shifts.employee_id AND ev.work_date=attendance_published_shifts.work_date)`, branch, month)
 	if err != nil {
 		writeError(c, err)
 		return

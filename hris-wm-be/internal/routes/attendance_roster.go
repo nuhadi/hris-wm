@@ -347,7 +347,17 @@ func attendanceSaveDraft(c *gin.Context, a *auth.Service) {
 		rows, insErr := tx.QueryContext(c, `INSERT INTO attendance_shifts(id,employee_id,work_date,branch_id,start_time,end_time,is_off,updated_by)
 			SELECT u.id, u.employee_id, u.work_date, u.branch_id, u.start_time, u.end_time, u.is_off, $8
 			FROM unnest($1::text[], $2::text[], $3::date[], $4::text[], $5::time[], $6::time[], $7::boolean[]) AS u(id, employee_id, work_date, branch_id, start_time, end_time, is_off)
-			ON CONFLICT(employee_id,work_date) DO NOTHING
+			ON CONFLICT(employee_id,work_date) DO UPDATE SET
+				branch_id=EXCLUDED.branch_id,
+				source='manual',
+				start_time=EXCLUDED.start_time,
+				end_time=EXCLUDED.end_time,
+				is_off=EXCLUDED.is_off,
+				updated_by=EXCLUDED.updated_by,
+				updated_at=now(),
+				version=attendance_shifts.version+1
+			WHERE attendance_shifts.branch_id<>EXCLUDED.branch_id
+			  AND NOT EXISTS (SELECT 1 FROM attendance_events ev WHERE ev.employee_id=attendance_shifts.employee_id AND ev.work_date=attendance_shifts.work_date)
 			RETURNING id, employee_id, to_char(work_date,'YYYY-MM-DD'), version`,
 			pq.Array(ids), pq.Array(eIDs), pq.Array(wDates), pq.Array(bIDs), pq.Array(starts), pq.Array(ends), pq.Array(offs), actor.ID)
 		if insErr != nil {

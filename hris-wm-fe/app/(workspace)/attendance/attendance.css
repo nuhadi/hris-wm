@@ -55,6 +55,60 @@
   background: var(--surface, #fff); border-right: 1px solid var(--line);
 }
 .attendance-matrix small { display: block; color: var(--muted); font-weight: normal; }
+.attendance-emp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.attendance-transfer-info-btn {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #f5d09b;
+  background: #fff4e5;
+  color: #9a5a12;
+  font-size: 11px;
+  font-weight: 700;
+  font-style: italic;
+  line-height: 1;
+  cursor: pointer;
+}
+.attendance-transfer-info-btn:hover {
+  background: #fde6c4;
+  border-color: #d97706;
+}
+.attendance-transfer-popover {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #fff4e5;
+  border: 1px solid #f5d09b;
+  color: #9a5a12;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: normal;
+}
+.attendance-transfer-td {
+  position: relative;
+}
+.attendance-transfer-divider {
+  position: absolute;
+  left: -5px;
+  top: 4px;
+  bottom: 4px;
+  width: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #d97706;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: help;
+  z-index: 1;
+}
 .attendance-shift-cell {
   min-width: 32px; min-height: 32px; width: 100%; padding: 5px;
   border: 1px solid var(--line); border-radius: 6px; text-align: center; color: inherit;

@@ -80,9 +80,9 @@ func materializeFixedShifts(ctx context.Context, db *sql.DB, from, until, actorI
  CASE WHEN extract(dow FROM day.work_date)::int=ANY(b.fixed_days) THEN b.fixed_start ELSE NULL END,
  CASE WHEN extract(dow FROM day.work_date)::int=ANY(b.fixed_days) THEN b.fixed_end ELSE NULL END,
  NOT (extract(dow FROM day.work_date)::int=ANY(b.fixed_days)),$3,'fixed'
- FROM branches b JOIN employee_directory d ON d.branch_id=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL
+ FROM branches b CROSS JOIN LATERAL generate_series(GREATEST($1::date,b.fixed_effective_date),($2::date-interval '1 day')::date,interval '1 day') AS day(work_date)
+ JOIN employee_directory d ON ` + effectiveBranchExpr("d", "day.work_date") + `=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL
  JOIN users u ON u.id=d.linked_user_id AND u.status='Active'
- CROSS JOIN LATERAL generate_series(GREATEST($1::date,b.fixed_effective_date),($2::date-interval '1 day')::date,interval '1 day') AS day(work_date)
  WHERE b.schedule_type='fixed' AND b.status='Active'
  ON CONFLICT(employee_id,work_date) DO UPDATE SET branch_id=EXCLUDED.branch_id,start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_at=now(),version=attendance_shifts.version+1
  WHERE attendance_shifts.source='fixed' AND attendance_shifts.work_date>=CURRENT_DATE AND (attendance_shifts.branch_id,attendance_shifts.start_time,attendance_shifts.end_time,attendance_shifts.is_off) IS DISTINCT FROM (EXCLUDED.branch_id,EXCLUDED.start_time,EXCLUDED.end_time,EXCLUDED.is_off)`, from, until, actorID)

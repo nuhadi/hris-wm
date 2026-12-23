@@ -1069,6 +1069,10 @@ func directoryTransfer(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
+	if err = clearOldBranchShiftsOnTransfer(c.Request.Context(), tx, c.Param("id"), from.String, p.EffectiveDate); err != nil {
+		writeError(c, err)
+		return
+	}
 	if err = directoryEvent(c, tx, c.Param("id"), u.ID, "employee.branch_transfer_scheduled", gin.H{"fromBranchId": from.String, "toBranchId": p.DestinationBranchID, "destination": destinationName, "effectiveDate": p.EffectiveDate, "reason": p.Reason}); err != nil {
 		writeError(c, err)
 		return
@@ -1328,6 +1332,22 @@ func RunEmployeeTransitions(ctx context.Context, db *sql.DB) {
 	}
 }
 
+func clearOldBranchShiftsOnTransfer(ctx context.Context, tx *sql.Tx, employeeDirID, fromBranchID, effectiveDate string) error {
+	for _, table := range []string{"attendance_shifts", "attendance_published_shifts"} {
+		_, err := tx.ExecContext(ctx, `DELETE FROM `+table+` s
+			USING employee_directory d
+			WHERE d.id=$1 AND d.linked_user_id IS NOT NULL
+			  AND s.employee_id=d.linked_user_id
+			  AND s.branch_id=$2
+			  AND s.work_date>=$3::date
+			  AND NOT EXISTS (SELECT 1 FROM attendance_events ev WHERE ev.employee_id=s.employee_id AND ev.work_date=s.work_date)`, employeeDirID, fromBranchID, effectiveDate)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func applyDueEmployeeTransitions(ctx context.Context, db *sql.DB) error {
 	var due bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM employee_branch_transfers WHERE status='Scheduled' AND effective_date<=(now() AT TIME ZONE 'Asia/Jakarta')::date) OR EXISTS(SELECT 1 FROM employee_directory WHERE employment_status='Active' AND resignation_date<=(now() AT TIME ZONE 'Asia/Jakarta')::date AND resignation_by IS NOT NULL AND deleted_at IS NULL)`).Scan(&due); err != nil {
@@ -1341,15 +1361,15 @@ func applyDueEmployeeTransitions(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	type transfer struct{ id, employee, from, to, actor string }
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.employee_id,t.from_branch_id,t.to_branch_id,t.created_by FROM employee_branch_transfers t JOIN employee_directory d ON d.id=t.employee_id WHERE t.status='Scheduled' AND t.effective_date<=(now() AT TIME ZONE 'Asia/Jakarta')::date AND d.employment_status='Active' AND d.deleted_at IS NULL FOR UPDATE OF t SKIP LOCKED`)
+	type transfer struct{ id, employee, from, to, actor, effectiveDate string }
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.employee_id,t.from_branch_id,t.to_branch_id,t.created_by,to_char(t.effective_date,'YYYY-MM-DD') FROM employee_branch_transfers t JOIN employee_directory d ON d.id=t.employee_id WHERE t.status='Scheduled' AND t.effective_date<=(now() AT TIME ZONE 'Asia/Jakarta')::date AND d.employment_status='Active' AND d.deleted_at IS NULL FOR UPDATE OF t SKIP LOCKED`)
 	if err != nil {
 		return err
 	}
 	pending := []transfer{}
 	for rows.Next() {
 		var item transfer
-		if err = rows.Scan(&item.id, &item.employee, &item.from, &item.to, &item.actor); err != nil {
+		if err = rows.Scan(&item.id, &item.employee, &item.from, &item.to, &item.actor, &item.effectiveDate); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1365,6 +1385,9 @@ func applyDueEmployeeTransitions(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE users SET branch_id=$2 WHERE id=(SELECT linked_user_id FROM employee_directory WHERE id=$1)`, item.employee, item.to); err != nil {
+			return err
+		}
+		if err = clearOldBranchShiftsOnTransfer(ctx, tx, item.employee, item.from, item.effectiveDate); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE employee_branch_transfers SET status='Applied',applied_at=now() WHERE id=$1`, item.id); err != nil {

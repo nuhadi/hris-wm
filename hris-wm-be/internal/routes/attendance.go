@@ -429,7 +429,7 @@ func attendanceSaveShift(c *gin.Context, a *auth.Service) {
 		ok(c, gin.H{"id": id, "cleared": true})
 		return
 	}
-	err = tx.QueryRowContext(c, `INSERT INTO attendance_shifts(id,employee_id,work_date,branch_id,start_time,end_time,is_off,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(employee_id,work_date) DO UPDATE SET start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_by=EXCLUDED.updated_by,updated_at=now(),version=attendance_shifts.version+1 WHERE attendance_shifts.version=$9 AND attendance_shifts.branch_id=EXCLUDED.branch_id RETURNING id,version`, ksuid.New().String(), p.EmployeeID, p.WorkDate, p.BranchID, start, end, p.Off, u.ID, p.Version).Scan(&id, &version)
+	err = tx.QueryRowContext(c, `INSERT INTO attendance_shifts(id,employee_id,work_date,branch_id,start_time,end_time,is_off,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(employee_id,work_date) DO UPDATE SET branch_id=EXCLUDED.branch_id,source='manual',start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_by=EXCLUDED.updated_by,updated_at=now(),version=attendance_shifts.version+1 WHERE NOT EXISTS (SELECT 1 FROM attendance_events ev WHERE ev.employee_id=attendance_shifts.employee_id AND ev.work_date=attendance_shifts.work_date) AND ((attendance_shifts.version=$9 AND attendance_shifts.branch_id=EXCLUDED.branch_id) OR attendance_shifts.branch_id<>EXCLUDED.branch_id) RETURNING id,version`, ksuid.New().String(), p.EmployeeID, p.WorkDate, p.BranchID, start, end, p.Off, u.ID, p.Version).Scan(&id, &version)
 	if err == sql.ErrNoRows {
 		fail(c, 409, "Shift telah berubah. Muat ulang halaman.")
 		return

@@ -109,6 +109,7 @@ export function ShiftPlanner({ month, setMonth, branches, employees, shifts, per
   const [batchCode, setBatchCode] = useState("");
   const [pendingDrafts, setPendingDrafts] = useState<Record<string, { employeeId: string; branchId: string; workDate: string; code: string; version: number }>>({});
   const [pendingNav, setPendingNav] = useState<{ type: "month" | "branch"; value: string } | null>(null);
+  const [openTransferInfo, setOpenTransferInfo] = useState<string | null>(null);
 
   useEffect(() => {
     if (canEdit) api<{ items: ShiftType[] }>("attendance/shift-types")
@@ -133,6 +134,24 @@ export function ShiftPlanner({ month, setMonth, branches, employees, shifts, per
   );
   const offset = (new Date(dates[0] + "T12:00:00Z").getUTCDay() + 6) % 7;
   const weekdays = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+
+  const employeeTransferNote = (employee: Employee): string | null => {
+    const monthTransfers = (employee.transfers ?? [])
+      .filter(t => (t.status === "Scheduled" || t.status === "Applied") && t.effectiveDate.startsWith(month))
+      .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
+    if (!monthTransfers.length) return null;
+    return monthTransfers
+      .map(t => `${branchNameById.get(t.fromBranchId) ?? t.fromBranchId} → ${branchNameById.get(t.toBranchId) ?? t.toBranchId} (tgl ${Number(t.effectiveDate.slice(-2))})`)
+      .join(", ");
+  };
+
+  const dateTransferNote = (employee: Employee, date: string): string | null => {
+    const t = (employee.transfers ?? []).find(
+      item => (item.status === "Scheduled" || item.status === "Applied") && item.effectiveDate === date,
+    );
+    if (!t) return null;
+    return `Transfer cabang: ${branchNameById.get(t.fromBranchId) ?? t.fromBranchId} → ${branchNameById.get(t.toBranchId) ?? t.toBranchId} (mulai ${t.effectiveDate})`;
+  };
 
   const eligibilityReason = (employee: Employee, date: string): string | null => {
     if (employee.joinDate && date < employee.joinDate) return "Belum bergabung";
@@ -408,8 +427,10 @@ export function ShiftPlanner({ month, setMonth, branches, employees, shifts, per
     const type = staged ? types.find(item => item.code === staged.code) : shiftType(existing);
     const isEditable = canEdit && !busy && reason === null;
     const isSelected = batchMode && Boolean(selectedCells[key]);
+    const effBranch = resolveEffectiveBranch(employee, date);
+    const branchTag = !branch && effBranch ? ` · [${branchNameById.get(effBranch) ?? effBranch}]` : "";
     const label = type?.code ?? (existing ? existing.start + "–" + existing.end : "–");
-    const title = `${employee.name} (${employee.employeeCode ?? employee.id}) · ${date} · ${reason ?? (type?.name ?? (existing ? label : "Not assigned"))}${staged ? " (Draft belum disimpan)" : ""}`;
+    const title = `${employee.name} (${employee.employeeCode ?? employee.id}) · ${date}${branchTag} · ${reason ?? (type?.name ?? (existing ? label : "Not assigned"))}${staged ? " (Draft belum disimpan)" : ""}`;
     const content = <>{showDay && <b>{Number(date.slice(-2))}</b>}<span>{label}</span></>;
     const style = reason && !existing ? undefined : colorStyle(type);
     const cls = [
@@ -498,22 +519,47 @@ export function ShiftPlanner({ month, setMonth, branches, employees, shifts, per
     {(error || actionError) && !upload && !edit && <p className="form-error" role="alert">{error || actionError}</p>}
     {visible.length ? <>
       <div className="table-scroll attendance-matrix"><table><thead><tr><th>Employee</th>{dates.map(date => <th key={date}>{Number(date.slice(-2))}<small>{new Intl.DateTimeFormat("id-ID", { weekday: "short", timeZone: "UTC" }).format(new Date(date))}</small></th>)}</tr></thead>
-        <tbody>{visiblePage.map(employee => <tr key={employee.id}>
+        <tbody>{visiblePage.map(employee => {
+          const transferNote = employeeTransferNote(employee);
+          const empBranchLabel = branchNameById.get(resolveEffectiveBranch(employee, dates[0])) ?? "";
+          const infoOpen = openTransferInfo === employee.id;
+          return <tr key={employee.id}>
           <th scope="row">
-            {batchMode ? (
-              <button type="button" className="attendance-row-select" onClick={() => toggleEmployeeRow(employee)} title="Pilih/batal semua tanggal eligible karyawan ini">
-                <span>{employee.name}</span>
-                <small>{employee.employeeCode ?? employee.id} · {monthly.find(item => item.id === resolveEffectiveBranch(employee, dates[0]))?.name ?? branchNameById.get(employee.branchId ?? "") ?? ""}</small>
-              </button>
-            ) : (
-              <>
-                <span>{employee.name}</span>
-                <small>{employee.employeeCode ?? employee.id} · {monthly.find(item => item.id === resolveEffectiveBranch(employee, dates[0]))?.name ?? branchNameById.get(employee.branchId ?? "") ?? ""}</small>
-              </>
+            <div className="attendance-emp-head">
+              {batchMode ? (
+                <button type="button" className="attendance-row-select" onClick={() => toggleEmployeeRow(employee)} title="Pilih/batal semua tanggal eligible karyawan ini">
+                  <span>{employee.name}</span>
+                  <small>{employee.employeeCode ?? employee.id}{empBranchLabel ? ` · ${empBranchLabel}` : ""}</small>
+                </button>
+              ) : (
+                <div>
+                  <span>{employee.name}</span>
+                  <small>{employee.employeeCode ?? employee.id}{empBranchLabel ? ` · ${empBranchLabel}` : ""}</small>
+                </div>
+              )}
+              {transferNote && (
+                <button
+                  type="button"
+                  className="attendance-transfer-info-btn"
+                  title={`Transfer: ${transferNote}`}
+                  aria-label={`Info transfer: ${transferNote}`}
+                  aria-expanded={infoOpen}
+                  onClick={() => setOpenTransferInfo(prev => prev === employee.id ? null : employee.id)}
+                >i</button>
+              )}
+            </div>
+            {transferNote && infoOpen && (
+              <div className="attendance-transfer-popover" role="status">Transfer: {transferNote}</div>
             )}
           </th>
-          {dates.map(date => <td key={date}>{cell(employee, date)}</td>)}
-        </tr>)}</tbody></table></div>
+          {dates.map(date => {
+            const dividerNote = dateTransferNote(employee, date);
+            return <td key={date} className={dividerNote ? "attendance-transfer-td" : undefined}>
+              {dividerNote && <span className="attendance-transfer-divider" title={dividerNote} aria-label={dividerNote}>|</span>}
+              {cell(employee, date)}
+            </td>;
+          })}
+        </tr>; })}</tbody></table></div>
       <div className="admin-pagination table-pagination attendance-matrix-pagination"><span>{(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, visible.length)} dari {visible.length}</span><button className="btn" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Sebelumnya</button><button className="btn" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Berikutnya</button></div>
       <div className="attendance-planner-mobile"><label>Employee<select value={selected?.id} onChange={event => setEmployeeId(event.target.value)}>{visible.map(employee => <option key={employee.id} value={employee.id}>{employee.name} ({employee.employeeCode ?? employee.id})</option>)}</select></label>
         {selected && <div className="attendance-calendar-grid">{weekdays.map(day => <strong key={day}>{day}</strong>)}{Array.from({ length: offset }, (_, i) => <div key={"blank-" + i} />)}{dates.map(date => <div key={date}>{cell(selected, date, true)}</div>)}</div>}

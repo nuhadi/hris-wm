@@ -102,7 +102,9 @@
 .hris-admin .cms-home-message .btn { cursor: pointer; }
 .hris-admin .cms-mobile-scrim { position: fixed; inset: 0; z-index: 19; border: 0; background: #11243d80; }
 .hris-admin .cms-mobile-drawer { position: fixed; inset: 0 auto 0 0; z-index: 20; width: min(310px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 24px; padding: 24px 16px; overflow-y: auto; background: var(--color-surface); color: var(--color-ink); box-shadow: 16px 0 56px #11243d24; }
-.hris-admin .cms-mobile-drawer nav { display: grid; gap: 24px; }
+.hris-admin .cms-mobile-drawer nav { display: grid; gap: 16px; }
+.hris-admin .cms-mobile-drawer nav > :not(:first-child) { padding-top: 16px; border-top: 1px solid var(--line); }
+.hris-admin .cms-mobile-drawer .nav-label { font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; font-weight: 750; color: #78889d; margin: 0 0 6px; padding: 0 12px; }
 .hris-admin .cms-mobile-drawer .admin-nav-group { display: grid; gap: 4px; }
 .hris-admin .cms-mobile-drawer nav a { display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 44px; border-radius: 8px; text-decoration: none; }
 .hris-admin .cms-mobile-drawer nav a[aria-current="page"] { color: var(--color-link); background: var(--color-paper-2); font-weight: 750; }

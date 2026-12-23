@@ -290,7 +290,7 @@
     border-top: 1px solid var(--ps115-line);
     white-space: nowrap;
   }
-  .hris-admin #admin-sidebar .nav-label:first-child {
+  .hris-admin #admin-sidebar nav > :first-child .nav-label {
     border-top: 0;
     margin-top: 0;
   }

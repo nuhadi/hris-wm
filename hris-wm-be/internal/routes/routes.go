@@ -1988,14 +1988,13 @@ func setRolePermissions(c *gin.Context, a *auth.Service, id string) {
 	if !bind(c, &p) {
 		return
 	}
-	var system bool
-	var roleName string
-	if err := a.DB.QueryRowContext(c, `SELECT is_system_default,name FROM roles WHERE id=$1`, id).Scan(&system, &roleName); err != nil {
+	var roleKey, roleName string
+	if err := a.DB.QueryRowContext(c, `SELECT role_key,name FROM roles WHERE id=$1`, id).Scan(&roleKey, &roleName); err != nil {
 		fail(c, 404, "Role tidak ditemukan.")
 		return
 	}
-	if system {
-		fail(c, 409, "Permission System Default role tidak dapat diubah.")
+	if roleKey == "superadmin" {
+		fail(c, 409, "Permission Superadmin tidak dapat diubah.")
 		return
 	}
 	old := []string{}

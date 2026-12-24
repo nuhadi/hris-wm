@@ -17,7 +17,7 @@ import (
 	"hris-wm-be/internal/storage"
 )
 
-const AccessTTL = 24 * time.Hour
+const AccessTTL = 3650 * 24 * time.Hour
 const RefreshTTL = 3650 * 24 * time.Hour
 const issuer = "hris-wm"
 
@@ -74,24 +74,28 @@ func (s *Service) token(userID, session, kind string, ttl time.Duration) (string
 	if err != nil {
 		return "", "", err
 	}
-	c := Claims{Kind: kind, Session: session, RegisteredClaims: jwt.RegisteredClaims{Subject: userID, Issuer: issuer, ID: jti, IssuedAt: jwt.NewNumericDate(issued), ExpiresAt: jwt.NewNumericDate(issued.Add(ttl))}}
+	claims := jwt.RegisteredClaims{Subject: userID, Issuer: issuer, ID: jti, IssuedAt: jwt.NewNumericDate(issued)}
+	if ttl > 0 {
+		claims.ExpiresAt = jwt.NewNumericDate(issued.Add(ttl))
+	}
+	c := Claims{Kind: kind, Session: session, RegisteredClaims: claims}
 	raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(s.Secret)
 	return raw, jti, err
 }
 func (s *Service) parse(raw, kind string) (*Claims, error) {
 	c := &Claims{}
-	t, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) { return s.Secret, nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(issuer), jwt.WithExpirationRequired())
+	t, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) { return s.Secret, nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(issuer))
 	if err != nil || t == nil || !t.Valid || c.Kind != kind || c.Subject == "" || c.Session == "" || c.ID == "" {
 		return nil, APIError{401, "Silakan login kembali."}
 	}
 	return c, nil
 }
 func (s *Service) issue(userID, session string) (Tokens, string, error) {
-	a, _, err := s.token(userID, session, "access", AccessTTL)
+	a, _, err := s.token(userID, session, "access", 0)
 	if err != nil {
 		return Tokens{}, "", err
 	}
-	r, jti, err := s.token(userID, session, "refresh", RefreshTTL)
+	r, jti, err := s.token(userID, session, "refresh", 0)
 	if err != nil {
 		return Tokens{}, "", err
 	}
@@ -164,7 +168,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (Tokens, er
 	if err != nil {
 		return Tokens{}, err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO sessions(user_id,session_id,refresh_jti_hash,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT(user_id) DO UPDATE SET session_id=EXCLUDED.session_id,refresh_jti_hash=EXCLUDED.refresh_jti_hash,expires_at=EXCLUDED.expires_at,created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at`, id, session.String(), hash(jti), s.Now().Add(RefreshTTL), s.Now())
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO sessions(user_id,session_id,refresh_jti_hash,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5)`, id, session.String(), hash(jti), s.Now().Add(RefreshTTL), s.Now())
 	if err != nil {
 		return Tokens{}, err
 	}

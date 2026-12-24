@@ -78,7 +78,11 @@ export function Workspace({ children }: { children: React.ReactNode }) {
         }
         setUser(sessionUser);
       })
-      .catch(() => router.replace("/login"))
+      .catch((err: unknown) => {
+        if ((err as { status?: number })?.status === 401) {
+          router.replace("/login");
+        }
+      })
       .finally(() => setReady(true));
   }, [router]);
   useEffect(() => {

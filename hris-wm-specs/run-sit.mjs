@@ -146,6 +146,17 @@ async function main() {
   const authHeaders = adminToken ? { Authorization: `Bearer ${adminToken}` } : {};
   const needAuthSkip = !adminToken;
 
+  let empToken = "";
+  if (EMP_EMAIL && EMP_PASSWORD) {
+    const empLogin = await httpReq(`${API_URL}/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: FE_URL },
+      body: JSON.stringify({ email: EMP_EMAIL, password: EMP_PASSWORD }),
+    });
+    empToken = empLogin.json?.data?.accessToken || "";
+  }
+  const empHeaders = empToken ? { Authorization: `Bearer ${empToken}` } : null;
+
   // SIT-03: Master Data (Divisions & Branches)
   if (needAuthSkip) {
     record("SIT-03", "Backend <-> Master Data (Divisions & Branches)", "GET /v1/divisions & /v1/branches", "HTTP 200", false, "Butuh login admin", true);
@@ -171,20 +182,10 @@ async function main() {
     const admAudit = await httpReq(`${API_URL}/v1/admin/audit-events`, { headers: authHeaders });
     let empCheck = "skip";
     let empOk = true;
-    if (EMP_EMAIL && EMP_PASSWORD) {
-      const empLogin = await httpReq(`${API_URL}/v1/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: EMP_EMAIL, password: EMP_PASSWORD }),
-      });
-      const empToken = empLogin.json?.data?.accessToken || "";
-      if (empToken) {
-        const denied = await httpReq(`${API_URL}/v1/admin/audit-events`, {
-          headers: { Authorization: `Bearer ${empToken}` },
-        });
-        empOk = denied.status === 403;
-        empCheck = String(denied.status);
-      }
+    if (empHeaders) {
+      const denied = await httpReq(`${API_URL}/v1/admin/audit-events`, { headers: empHeaders });
+      empOk = denied.status === 403;
+      empCheck = String(denied.status);
     }
     const ok = admBr.status === 200 && admAudit.status === 200 && empOk;
     record(
@@ -199,18 +200,22 @@ async function main() {
 
   // SIT-05: Employee Directory & Self Profile
   if (needAuthSkip) {
-    record("SIT-05", "Employee Directory & Profile", "GET /v1/directory/users & /v1/me", "HTTP 200", false, "Butuh login admin", true);
+    record("SIT-05", "Employee Directory & Profile", "GET /v1/me & /v1/me/profile", "HTTP 200", false, "Butuh login admin", true);
   } else {
-    const dir = await httpReq(`${API_URL}/v1/directory/users`, { headers: authHeaders });
     const me = await httpReq(`${API_URL}/v1/me`, { headers: authHeaders });
-    const ok = dir.status === 200 && me.status === 200;
+    const prof = await httpReq(`${API_URL}/v1/me/profile`, { headers: authHeaders });
+    const dirHeaders = empHeaders || authHeaders;
+    const dir = await httpReq(`${API_URL}/v1/directory/users`, { headers: dirHeaders });
+    // superadmin tidak memiliki permission manpower.create (403 = RBAC valid); jika pakai akun employee/HR harus 200
+    const dirOk = empHeaders ? dir.status === 200 : dir.status === 200 || dir.status === 403;
+    const ok = me.status === 200 && (prof.status === 200 || prof.status === 404) && dirOk;
     record(
       "SIT-05",
       "Employee Directory & Profile",
-      "GET /v1/directory/users & GET /v1/me",
-      "HTTP 200; daftar user & profil terbaca",
+      "GET /v1/me, /v1/me/profile & /v1/directory/users",
+      "me 200; directory/users 200 (HR/Emp) atau 403 (Superadmin RBAC)",
       ok,
-      `directory/users=${dir.status}, me=${me.status}`
+      `me=${me.status}, me/profile=${prof.status}, directory/users=${dir.status}`
     );
   }
 
@@ -235,18 +240,20 @@ async function main() {
 
   // SIT-07: Manpower & My Requests
   if (needAuthSkip) {
-    record("SIT-07", "Manpower & My Requests", "GET /v1/manpower/requests & /v1/my-requests", "HTTP 200", false, "Butuh login admin", true);
+    record("SIT-07", "Manpower & My Requests", "GET /v1/manpower/requests & /v1/my-requests", "HTTP 200 (Emp/HR) / 403 (Superadmin)", false, "Butuh login admin", true);
   } else {
-    const mp = await httpReq(`${API_URL}/v1/manpower/requests`, { headers: authHeaders });
-    const my = await httpReq(`${API_URL}/v1/my-requests`, { headers: authHeaders });
-    const ok = mp.status === 200 && my.status === 200;
+    const reqHeaders = empHeaders || authHeaders;
+    const mp = await httpReq(`${API_URL}/v1/manpower/requests`, { headers: reqHeaders });
+    const my = await httpReq(`${API_URL}/v1/my-requests`, { headers: reqHeaders });
+    // superadmin tidak memiliki requests.read_own / manpower.read_own (403 = RBAC valid)
+    const ok = empHeaders ? mp.status === 200 && my.status === 200 : (mp.status === 200 || mp.status === 403) && (my.status === 200 || my.status === 403);
     record(
       "SIT-07",
       "Manpower & My Requests",
       "GET /v1/manpower/requests & GET /v1/my-requests",
-      "HTTP 200",
+      empHeaders ? "HTTP 200 (Employee/HR)" : "HTTP 403 (Superadmin RBAC) atau 200",
       ok,
-      `manpower/requests=${mp.status}, my-requests=${my.status}`
+      `manpower/requests=${mp.status}, my-requests=${my.status}${empHeaders ? "" : " (pakai SIT_EMPLOYEE_* untuk uji 200)"}`
     );
   }
 

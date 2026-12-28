@@ -1025,9 +1025,9 @@ export default function AttendancePage() {
                     <div><b>Current Location</b><small>{busy ? "Retrieving GPS…" : clockPreview ? `${clockPreview.distanceM} m from branch · GPS ±${Math.round(clockPreview.accuracyM)} m` : "Location not verified"}</small></div>
                   </div>
                   <div className="a77-ver-row">
-                    <span className={passed ? "a77-green" : "a77-muted"}>
+                    <span className={clockPreview?.locationValid ? "a77-green" : "a77-muted"}>
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        {passed ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
+                        {clockPreview?.locationValid ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
                       </svg>
                     </span>
                     <div><b>Geofence</b><small>{busy ? "Checking…" : clockPreview ? (clockPreview.locationValid ? `Within ${clockPreview.radiusM} m radius` : `Outside ${clockPreview.radiusM} m radius`) : "Not verified"}</small></div>

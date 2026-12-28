@@ -76,20 +76,36 @@ export function AttendanceSelfieCapture({
   function takePhoto() {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
-    const scale = Math.min(1, 720 / video.videoWidth);
+    // Center-crop to match .a77-camera aspect ratio (1 : 1.05) so preview never crops the watermark.
+    const targetRatio = 1 / 1.05;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    let sx = 0;
+    let sy = 0;
+    let sw = vw;
+    let sh = vh;
+    if (vw / vh > targetRatio) {
+      sw = Math.round(vh * targetRatio);
+      sx = Math.round((vw - sw) / 2);
+    } else {
+      sh = Math.round(vw / targetRatio);
+      sy = Math.round((vh - sh) / 2);
+    }
+    const outW = 720;
+    const outH = Math.round(outW / targetRatio);
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
+    canvas.width = outW;
+    canvas.height = outH;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     if (facingMode === "user") {
       ctx.save();
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
       ctx.restore();
     } else {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
     }
 
     // Stamp timestamp & location watermark (not mirrored).
@@ -109,9 +125,9 @@ export function AttendanceSelfieCapture({
         ? `${latitude.toFixed(6)}, ${longitude.toFixed(6)}${typeof accuracyM === "number" ? ` (±${Math.round(accuracyM)} m)` : ""}`
         : "GPS unavailable";
     const line1 = `${actionType === "IN" ? "Clock In" : "Clock Out"} · ${branchName}`;
-    const pad = Math.max(12, Math.round(canvas.width * 0.025));
-    const fontSize = Math.max(13, Math.round(canvas.width * 0.026));
-    const lineHeight = Math.round(fontSize * 1.35);
+    const pad = Math.round(outW * 0.035);
+    const fontSize = Math.round(outW * 0.033);
+    const lineHeight = Math.round(fontSize * 1.38);
     const barHeight = lineHeight * 3 + pad * 1.4;
 
     const grad = ctx.createLinearGradient(0, canvas.height - barHeight - 24, 0, canvas.height);

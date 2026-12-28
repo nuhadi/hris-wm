@@ -519,6 +519,9 @@ export function AttendanceClockOverlay({
           <AttendanceSelfieCapture
             branchName={clockPreview.branchName}
             actionType={clockActionType}
+            latitude={clockPreview.latitude}
+            longitude={clockPreview.longitude}
+            accuracyM={clockPreview.accuracyM}
             busy={busy}
             error={error}
             capturedUrl={selfieUrl}

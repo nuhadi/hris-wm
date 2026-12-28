@@ -5,6 +5,9 @@ import { useEffect, useRef, useState } from "react";
 export function AttendanceSelfieCapture({
   branchName,
   actionType,
+  latitude,
+  longitude,
+  accuracyM,
   busy,
   error,
   capturedUrl,
@@ -14,6 +17,9 @@ export function AttendanceSelfieCapture({
 }: {
   branchName: string;
   actionType: "IN" | "OUT";
+  latitude?: number;
+  longitude?: number;
+  accuracyM?: number;
   busy: boolean;
   error: string;
   capturedUrl: string | null;
@@ -77,10 +83,55 @@ export function AttendanceSelfieCapture({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     if (facingMode === "user") {
+      ctx.save();
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    } else {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // Stamp timestamp & location watermark (not mirrored).
+    const nowLabel =
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Jakarta",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date()) + " WIB";
+    const coordsLabel =
+      typeof latitude === "number" && typeof longitude === "number"
+        ? `${latitude.toFixed(6)}, ${longitude.toFixed(6)}${typeof accuracyM === "number" ? ` (±${Math.round(accuracyM)} m)` : ""}`
+        : "GPS unavailable";
+    const line1 = `${actionType === "IN" ? "Clock In" : "Clock Out"} · ${branchName}`;
+    const pad = Math.max(12, Math.round(canvas.width * 0.025));
+    const fontSize = Math.max(13, Math.round(canvas.width * 0.026));
+    const lineHeight = Math.round(fontSize * 1.35);
+    const barHeight = lineHeight * 3 + pad * 1.4;
+
+    const grad = ctx.createLinearGradient(0, canvas.height - barHeight - 24, 0, canvas.height);
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(0.4, "rgba(0,0,0,0.58)");
+    grad.addColorStop(1, "rgba(0,0,0,0.78)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, canvas.height - barHeight - 24, canvas.width, barHeight + 24);
+
+    ctx.textBaseline = "bottom";
+    ctx.shadowColor = "rgba(0,0,0,0.6)";
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(line1, pad, canvas.height - pad - lineHeight * 2);
+    ctx.font = `500 ${Math.round(fontSize * 0.92)}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(nowLabel, pad, canvas.height - pad - lineHeight);
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillText(coordsLabel, pad, canvas.height - pad);
+    ctx.shadowBlur = 0;
     canvas.toBlob(
       (blob) => {
         if (!blob) return;

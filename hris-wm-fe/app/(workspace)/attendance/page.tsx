@@ -936,7 +936,7 @@ export default function AttendancePage() {
     {historyModal && <div className="admin-modal-backdrop attendance-request-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setHistoryModal(null); }}><section className="admin-modal attendance-request-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-history-modal-title" onMouseDown={event => event.stopPropagation()}><div className="admin-modal-head"><div><h2 id="attendance-history-modal-title">Attendance Request</h2><p>{historyModal.item.id}</p></div><button type="button" className="admin-icon-button" aria-label="Tutup detail" onClick={() => setHistoryModal(null)}>×</button></div><div className="attendance-request-preview"><div><span>Branch</span><strong>{historyModal.item.branchName || "—"}</strong></div><div><span>Attendance Date</span><strong>{historyModal.item.workDate}</strong></div><div><span>{historyModal.item.type === "IN" ? "Clock In" : "Clock Out"} (WIB)</span><strong>{historyModal.item.requestedTime}</strong></div><div><span>Status</span><strong>{historyModal.item.status}</strong></div><div><span>Reason</span><span>{historyModal.item.reason}</span></div>{historyModal.item.reviewedAt && <><div><span>Reviewed by</span><strong>{historyModal.item.reviewerName || "—"}</strong></div><div><span>Reviewed at (WIB)</span><strong>{formatDateTimeWIB(historyModal.item.reviewedAt)}</strong></div><div><span>HR note</span><span>{historyModal.item.reviewNote || "—"}</span></div></>}</div><h3 style={{ margin: "12px 0 8px", fontSize: 13 }}>Riwayat Perubahan</h3>{historyModal.loading ? <p className="muted" role="status">Memuat riwayat...</p> : historyModal.error ? <p className="attendance-alert" role="alert">{historyModal.error}</p> : historyModal.events.length === 0 ? <p className="muted">Belum ada riwayat perubahan.</p> : <div className="history-list">{historyModal.events.map(event => <div key={event.id}><strong>{event.toStatus}</strong><span>{event.note}</span><small>{event.actor} · {formatTime(event.createdAt)} WIB</small></div>)}</div>}<div className="admin-modal-actions">{historyModal.item.status === "Pending" && historyModal.item.employeeId === user?.id && can("attendance.correct") && <button className="btn" type="button" disabled={busy} onClick={() => { const target = historyModal.item; setHistoryModal(null); setError(""); setCancelItem(target); }}>Cancel Request</button>}<button className="btn primary" type="button" onClick={() => setHistoryModal(null)}>Tutup</button></div></section></div>}
     {cancelItem && <div className="admin-modal-backdrop attendance-request-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setCancelItem(null); }}><section className="admin-modal attendance-request-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-cancel-title" onMouseDown={event => event.stopPropagation()}><div className="admin-modal-head"><div><h2 id="attendance-cancel-title">Batalkan Request?</h2><p>{cancelItem.id} · {cancelItem.workDate}</p></div><button type="button" className="admin-icon-button" aria-label="Tutup konfirmasi" disabled={busy} onClick={() => setCancelItem(null)}>×</button></div><p className="attendance-request-note">Anda akan membatalkan pengajuan koreksi <strong>{cancelItem.id}</strong> ({cancelItem.type === "IN" ? "Clock In" : "Clock Out"} {cancelItem.requestedTime} WIB) untuk tanggal <strong>{cancelItem.workDate}</strong>. Data presensi tidak akan berubah.</p><div className="admin-modal-actions"><button className="btn" type="button" disabled={busy} onClick={() => setCancelItem(null)}>Kembali</button><button className="btn primary" type="button" disabled={busy} onClick={() => { const target = cancelItem; void act(() => api(`attendance/corrections/${target.id}/cancel`, "POST", { version: target.version }), "Pengajuan koreksi berhasil dibatalkan.").then(() => setCancelItem(null)); }}>{busy ? "Membatalkan…" : "Ya, Batalkan"}</button></div></section></div>}
     {clockFlow && (
-      <div className={`a77-overlay${clockFlow === "scan" ? " dark" : ""}`}>
+      <div className={`a77-overlay${clockFlow === "scan" || clockFlow === "selfie" ? " dark" : ""}`}>
         <section
           className="a77-flow"
           role="dialog"
@@ -1087,34 +1087,19 @@ export default function AttendancePage() {
           })()}
 
           {clockFlow === "selfie" && clockPreview && (
-            <div className="a77-verify" style={{ display: "grid", gap: 14 }}>
-              <div className="a77-verify-head">
-                <div className="a77-shield">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                    <circle cx="12" cy="13" r="4" />
-                  </svg>
-                </div>
-                <h2>Ambil Foto Selfie</h2>
-                <p>{clockPreview.branchName} · Pastikan wajah terlihat jelas di kamera.</p>
-              </div>
-              <AttendanceSelfieCapture
-                capturedUrl={selfieUrl}
-                onCapture={(blob, url) => {
-                  setSelfieBlob(blob);
-                  setSelfieUrl(url);
-                }}
-              />
-              {error && <div className="a77-error" role="alert">{error}</div>}
-              <button
-                type="button"
-                className="btn primary a77-main-btn"
-                disabled={busy || !selfieBlob}
-                onClick={() => void confirmClock()}
-              >
-                {busy ? "Mengirim…" : `Confirm ${clockActionType === "IN" ? "Clock In" : "Clock Out"}`}
-              </button>
-            </div>
+            <AttendanceSelfieCapture
+              branchName={clockPreview.branchName}
+              actionType={clockActionType}
+              busy={busy}
+              error={error}
+              capturedUrl={selfieUrl}
+              hasBlob={Boolean(selfieBlob)}
+              onCapture={(blob, url) => {
+                setSelfieBlob(blob);
+                setSelfieUrl(url);
+              }}
+              onConfirm={() => void confirmClock()}
+            />
           )}
 
           {clockFlow === "success" && successRecord && (

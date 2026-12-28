@@ -326,7 +326,7 @@ export function AttendanceClockOverlay({
   if (!clockFlow) return null;
 
   return (
-    <div className={`a77-overlay${clockFlow === "scan" ? " dark" : ""}`}>
+    <div className={`a77-overlay${clockFlow === "scan" || clockFlow === "selfie" ? " dark" : ""}`}>
       <section
         className="a77-flow"
         role="dialog"
@@ -516,34 +516,19 @@ export function AttendanceClockOverlay({
         })()}
 
         {clockFlow === "selfie" && clockPreview && (
-          <div className="a77-verify" style={{ display: "grid", gap: 14 }}>
-            <div className="a77-verify-head">
-              <div className="a77-shield">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                  <circle cx="12" cy="13" r="4" />
-                </svg>
-              </div>
-              <h2>Ambil Foto Selfie</h2>
-              <p>{clockPreview.branchName} · Pastikan wajah terlihat jelas di kamera.</p>
-            </div>
-            <AttendanceSelfieCapture
-              capturedUrl={selfieUrl}
-              onCapture={(blob, url) => {
-                setSelfieBlob(blob);
-                setSelfieUrl(url);
-              }}
-            />
-            {error && <div className="a77-error" role="alert">{error}</div>}
-            <button
-              type="button"
-              className="btn primary a77-main-btn"
-              disabled={busy || !selfieBlob}
-              onClick={() => void confirmClock()}
-            >
-              {busy ? "Mengirim…" : `Confirm ${clockActionType === "IN" ? "Clock In" : "Clock Out"}`}
-            </button>
-          </div>
+          <AttendanceSelfieCapture
+            branchName={clockPreview.branchName}
+            actionType={clockActionType}
+            busy={busy}
+            error={error}
+            capturedUrl={selfieUrl}
+            hasBlob={Boolean(selfieBlob)}
+            onCapture={(blob, url) => {
+              setSelfieBlob(blob);
+              setSelfieUrl(url);
+            }}
+            onConfirm={() => void confirmClock()}
+          />
         )}
 
         {clockFlow === "success" && successRecord && (

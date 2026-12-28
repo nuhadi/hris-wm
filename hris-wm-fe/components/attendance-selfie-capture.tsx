@@ -3,14 +3,27 @@
 import { useEffect, useRef, useState } from "react";
 
 export function AttendanceSelfieCapture({
+  branchName,
+  actionType,
+  busy,
+  error,
   capturedUrl,
+  hasBlob,
   onCapture,
+  onConfirm,
 }: {
+  branchName: string;
+  actionType: "IN" | "OUT";
+  busy: boolean;
+  error: string;
   capturedUrl: string | null;
+  hasBlob: boolean;
   onCapture: (blob: Blob | null, previewUrl: string | null) => void;
+  onConfirm: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [camError, setCamError] = useState("");
   const [starting, setStarting] = useState(false);
 
@@ -19,7 +32,7 @@ export function AttendanceSelfieCapture({
     streamRef.current = null;
   }
 
-  async function startCamera() {
+  async function startCamera(mode: "user" | "environment") {
     stopCamera();
     setCamError("");
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -29,7 +42,7 @@ export function AttendanceSelfieCapture({
     setStarting(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user" },
+        video: { facingMode: mode },
         audio: false,
       });
       streamRef.current = stream;
@@ -46,23 +59,27 @@ export function AttendanceSelfieCapture({
 
   useEffect(() => {
     if (!capturedUrl) {
-      void startCamera();
+      void startCamera(facingMode);
     } else {
       stopCamera();
     }
     return () => stopCamera();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capturedUrl]);
+  }, [capturedUrl, facingMode]);
 
   function takePhoto() {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
-    const scale = Math.min(1, 640 / video.videoWidth);
+    const scale = Math.min(1, 720 / video.videoWidth);
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    if (facingMode === "user") {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob(
       (blob) => {
@@ -72,7 +89,7 @@ export function AttendanceSelfieCapture({
         onCapture(blob, url);
       },
       "image/jpeg",
-      0.82,
+      0.85,
     );
   }
 
@@ -82,34 +99,82 @@ export function AttendanceSelfieCapture({
   }
 
   return (
-    <div style={{ border: "1px solid var(--line)", borderRadius: 12, padding: 12, display: "grid", gap: 10 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <strong style={{ fontSize: 13 }}>Selfie Verifikasi (Wajib)</strong>
-        {capturedUrl && (
-          <button type="button" className="btn sm" onClick={retake}>Foto Ulang</button>
+    <div className="a77-scanner-body">
+      <h2>{capturedUrl ? "Preview Foto Selfie" : "Ambil Foto Selfie"}</h2>
+      <p>{branchName} · {capturedUrl ? "Periksa hasil foto sebelum konfirmasi." : "Posisikan wajah di dalam bingkai kamera."}</p>
+
+      <div className="a77-camera">
+        {capturedUrl ? (
+          <img
+            src={capturedUrl}
+            alt="Preview selfie presensi"
+            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+          />
+        ) : (
+          <>
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              autoPlay
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                transform: facingMode === "user" ? "scaleX(-1)" : undefined,
+              }}
+            />
+            {(starting || camError) && (
+              <div className="a77-camera-placeholder">
+                <span>{camError || "Membuka kamera…"}</span>
+              </div>
+            )}
+          </>
         )}
       </div>
-      {camError && <div className="a77-error" role="alert">{camError}</div>}
-      {capturedUrl ? (
-        <img
-          src={capturedUrl}
-          alt="Hasil selfie presensi"
-          style={{ width: "100%", maxHeight: 220, objectFit: "cover", borderRadius: 8 }}
-        />
-      ) : (
-        <>
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            autoPlay
-            style={{ width: "100%", maxHeight: 220, objectFit: "cover", borderRadius: 8, background: "#0f172a" }}
-          />
-          <button type="button" className="btn" disabled={starting || !!camError} onClick={takePhoto}>
-            {starting ? "Membuka Kamera..." : "Ambil Foto Selfie"}
-          </button>
-        </>
+
+      {(camError || error) && (
+        <div className="a77-error" role="alert" style={{ marginTop: 12 }}>
+          {error || camError}
+        </div>
       )}
+
+      <div className="a77-camera-actions" style={{ display: "grid", gap: 10, width: "100%", maxWidth: 320, margin: "14px auto 0" }}>
+        {capturedUrl ? (
+          <>
+            <button
+              type="button"
+              className="btn primary a77-main-btn"
+              disabled={busy || !hasBlob}
+              onClick={onConfirm}
+            >
+              {busy ? "Mengirim…" : `Confirm ${actionType === "IN" ? "Clock In" : "Clock Out"}`}
+            </button>
+            <button type="button" className="a77-camera-retry" disabled={busy} onClick={retake}>
+              Foto Ulang
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="btn primary a77-main-btn"
+              disabled={starting || !!camError}
+              onClick={takePhoto}
+            >
+              Ambil Foto
+            </button>
+            <button
+              type="button"
+              className="a77-camera-retry"
+              disabled={starting}
+              onClick={() => setFacingMode((prev) => (prev === "user" ? "environment" : "user"))}
+            >
+              Balik Kamera ({facingMode === "user" ? "Depan" : "Belakang"})
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

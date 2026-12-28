@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/lib/pq"
 	"github.com/segmentio/ksuid"
 	"hris-wm-be/internal/auth"
 )
@@ -459,7 +458,7 @@ func attendanceSaveShift(c *gin.Context, a *auth.Service) {
 
 func attendanceLocations(c *gin.Context, a *auth.Service) {
 	items := []gin.H{}
-	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.name,l.latitude,l.longitude,l.radius_m,l.require_wifi,l.allowed_ips,l.updated_at FROM attendance_locations l JOIN branches b ON b.id=l.branch_id ORDER BY b.name`)
+	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.name,l.latitude,l.longitude,l.radius_m,l.updated_at FROM attendance_locations l JOIN branches b ON b.id=l.branch_id ORDER BY b.name`)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -469,14 +468,12 @@ func attendanceLocations(c *gin.Context, a *auth.Service) {
 		var id, name string
 		var lat, lon float64
 		var radius int
-		var requireWifi bool
-		var allowedIPs []string
 		var at time.Time
-		if rows.Scan(&id, &name, &lat, &lon, &radius, &requireWifi, pq.Array(&allowedIPs), &at) != nil {
+		if rows.Scan(&id, &name, &lat, &lon, &radius, &at) != nil {
 			fail(c, 500, "Gagal membaca lokasi.")
 			return
 		}
-		items = append(items, gin.H{"branchId": id, "branchName": name, "latitude": lat, "longitude": lon, "radiusM": radius, "requireWifi": requireWifi, "allowedIps": allowedIPs, "updatedAt": at})
+		items = append(items, gin.H{"branchId": id, "branchName": name, "latitude": lat, "longitude": lon, "radiusM": radius, "updatedAt": at})
 	}
 	ok(c, gin.H{"items": items})
 }
@@ -496,30 +493,15 @@ func attendanceLocationQR(c *gin.Context, a *auth.Service) {
 func attendanceSaveLocation(c *gin.Context, a *auth.Service) {
 	u, _ := current(c)
 	var p struct {
-		Latitude    float64   `json:"latitude"`
-		Longitude   float64   `json:"longitude"`
-		RadiusM     int       `json:"radiusM"`
-		RequireWifi *bool     `json:"requireWifi"`
-		AllowedIPs  *[]string `json:"allowedIps"`
+		Latitude  float64 `json:"latitude"`
+		Longitude float64 `json:"longitude"`
+		RadiusM   int     `json:"radiusM"`
 	}
 	if !bind(c, &p) {
 		return
 	}
 	if math.IsNaN(p.Latitude) || math.IsNaN(p.Longitude) || math.Abs(p.Latitude) > 90 || math.Abs(p.Longitude) > 180 || p.RadiusM < 20 || p.RadiusM > 2000 {
 		fail(c, 400, "Koordinat atau radius tidak valid.")
-		return
-	}
-	ips := []string{}
-	if p.AllowedIPs != nil {
-		normalized, msg := normalizeAllowedIPs(*p.AllowedIPs)
-		if msg != "" {
-			fail(c, 400, msg)
-			return
-		}
-		ips = normalized
-	}
-	if p.RequireWifi != nil && *p.RequireWifi && p.AllowedIPs != nil && len(ips) == 0 {
-		fail(c, 400, "Masukkan minimal satu IP atau CIDR Wi-Fi kantor jika pembatasan Wi-Fi diaktifkan.")
 		return
 	}
 	token := make([]byte, 32)
@@ -538,8 +520,7 @@ func attendanceSaveLocation(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
-	reqWifi := p.RequireWifi != nil && *p.RequireWifi
-	err = a.DB.QueryRowContext(c, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,require_wifi,allowed_ips,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(branch_id) DO UPDATE SET latitude=$2,longitude=$3,radius_m=$4,require_wifi=CASE WHEN $9 THEN $6 ELSE attendance_locations.require_wifi END,allowed_ips=CASE WHEN $10 THEN $7 ELSE attendance_locations.allowed_ips END,updated_by=$8,updated_at=now() RETURNING qr_token`, c.Param("branch"), p.Latitude, p.Longitude, p.RadiusM, secret, reqWifi, pq.Array(ips), u.ID, p.RequireWifi != nil, p.AllowedIPs != nil).Scan(&secret)
+	err = a.DB.QueryRowContext(c, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,updated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(branch_id) DO UPDATE SET latitude=$2,longitude=$3,radius_m=$4,updated_by=$6,updated_at=now() RETURNING qr_token`, c.Param("branch"), p.Latitude, p.Longitude, p.RadiusM, secret, u.ID).Scan(&secret)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -573,9 +554,6 @@ type clockValidationResult struct {
 	DistanceM     float64
 	RadiusM       int
 	LocationValid bool
-	WifiRequired  bool
-	WifiValid     bool
-	ClientIP      string
 	ClockInAt     *time.Time
 	Now           time.Time
 }
@@ -644,9 +622,7 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 	var lat, lon float64
 	var radius int
 	var token, qrBranchName string
-	var requireWifi bool
-	var allowedIPs []string
-	err := a.DB.QueryRowContext(c, `SELECT l.latitude,l.longitude,l.radius_m,l.qr_token,b.name,l.require_wifi,l.allowed_ips FROM attendance_locations l JOIN branches b ON b.id=l.branch_id WHERE l.branch_id=$1`, parts[1]).Scan(&lat, &lon, &radius, &token, &qrBranchName, &requireWifi, pq.Array(&allowedIPs))
+	err := a.DB.QueryRowContext(c, `SELECT l.latitude,l.longitude,l.radius_m,l.qr_token,b.name FROM attendance_locations l JOIN branches b ON b.id=l.branch_id WHERE l.branch_id=$1`, parts[1]).Scan(&lat, &lon, &radius, &token, &qrBranchName)
 	if err == sql.ErrNoRows || token != parts[2] {
 		fail(c, 400, "QR tidak valid atau telah diganti.")
 		return nil, false
@@ -657,11 +633,6 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 	}
 	distance := distanceMeters(lat, lon, p.Latitude, p.Longitude)
 	locationValid := distance+p.AccuracyM <= float64(radius)
-	clientIP := resolveLoginClientIP(c.Request)
-	wifiValid := true
-	if requireWifi {
-		wifiValid = isClientIPAllowed(clientIP, allowedIPs)
-	}
 	now := time.Now().In(attendanceZone())
 	workDate, err := resolveClockWorkDate(c, a.DB, u.ID, p.Type, now)
 	if err != nil {
@@ -712,9 +683,6 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 		DistanceM:     distance,
 		RadiusM:       radius,
 		LocationValid: locationValid,
-		WifiRequired:  requireWifi,
-		WifiValid:     wifiValid,
-		ClientIP:      clientIP,
 		ClockInAt:     clockInAt,
 		Now:           now,
 	}, true
@@ -731,9 +699,7 @@ func attendanceClockPreview(c *gin.Context, a *auth.Service) {
 		return
 	}
 	msg := "Lokasi terverifikasi di dalam radius cabang."
-	if !res.WifiValid {
-		msg = "Anda tidak terhubung ke Wi-Fi kantor cabang yang diizinkan."
-	} else if !res.LocationValid {
+	if !res.LocationValid {
 		msg = "Lokasi berada di luar radius cabang atau akurasi GPS terlalu rendah."
 	}
 	ok(c, gin.H{
@@ -746,10 +712,7 @@ func attendanceClockPreview(c *gin.Context, a *auth.Service) {
 		"accuracyM":     int(math.Round(p.AccuracyM)),
 		"radiusM":       res.RadiusM,
 		"locationValid": res.LocationValid,
-		"wifiRequired":  res.WifiRequired,
-		"wifiValid":     res.WifiValid,
-		"clientIp":      res.ClientIP,
-		"eligible":      res.LocationValid && res.WifiValid,
+		"eligible":      res.LocationValid,
 		"clockInAt":     res.ClockInAt,
 		"message":       msg,
 	})
@@ -782,10 +745,6 @@ func attendanceClock(c *gin.Context, a *auth.Service) {
 	}
 	res, valid := validateClockRequest(c, a, u, p)
 	if !valid {
-		return
-	}
-	if !res.WifiValid {
-		fail(c, 422, "Anda harus terhubung ke Wi-Fi kantor cabang untuk melakukan presensi.")
 		return
 	}
 	if !res.LocationValid {

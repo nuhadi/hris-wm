@@ -19,9 +19,6 @@ export type ClockPreview = {
   distanceM: number;
   radiusM: number;
   locationValid: boolean;
-  wifiRequired?: boolean;
-  wifiValid?: boolean;
-  clientIp?: string;
   eligible: boolean;
   clockInAt?: string | null;
   message: string;
@@ -428,9 +425,9 @@ export function AttendanceClockOverlay({
                   </div>
                 </div>
                 <div className="a77-ver-row">
-                  <span className={clockPreview?.locationValid ? "a77-green" : "a77-muted"}>
+                  <span className={passed ? "a77-green" : "a77-muted"}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      {clockPreview?.locationValid ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
+                      {passed ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
                     </svg>
                   </span>
                   <div>
@@ -446,19 +443,6 @@ export function AttendanceClockOverlay({
                     </small>
                   </div>
                 </div>
-                {clockPreview?.wifiRequired && (
-                  <div className="a77-ver-row">
-                    <span className={clockPreview.wifiValid ? "a77-green" : "a77-muted"}>
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        {clockPreview.wifiValid ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
-                      </svg>
-                    </span>
-                    <div>
-                      <b>Wi-Fi Kantor</b>
-                      <small>{clockPreview.wifiValid ? "Terhubung ke IP Wi-Fi cabang" : `Bukan IP Wi-Fi kantor cabang${clockPreview.clientIp ? ` (${clockPreview.clientIp})` : ""}`}</small>
-                    </div>
-                  </div>
-                )}
               </div>
               {errMsg && <div className="a77-error" role="alert">{errMsg}</div>}
               {busy ? (

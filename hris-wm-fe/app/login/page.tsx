@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/toast";
-import { api, type User } from "@/lib/api";
+import { api, type Envelope, type User } from "@/lib/api";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,7 +14,20 @@ export default function LoginPage() {
 
   useEffect(() => {
     setChanged(new URLSearchParams(window.location.search).has("password-changed"));
-  }, []);
+    let active = true;
+    fetch("/api/hris/auth/session", { cache: "no-store" })
+      .then(async (res) => {
+        if (!active || !res.ok) return;
+        const body = (await res.json()) as Envelope<User>;
+        if (body?.data) {
+          router.replace(body.data.mustChangePassword ? "/set-password" : "/home");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

@@ -11,6 +11,11 @@ export const metadata: Metadata = {
     icon: "/brand/peeps-logo.jpg",
     apple: "/brand/peeps-logo.jpg",
   },
+  appleWebApp: {
+    capable: true,
+    title: "People Space",
+    statusBarStyle: "default",
+  },
 };
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return <html lang="id"><body><ToastProvider>{children}</ToastProvider></body></html>;

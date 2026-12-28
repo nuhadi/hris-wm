@@ -97,7 +97,7 @@ func New(a *auth.Service, origins []string) *gin.Engine {
 		}
 		ok(c, gin.H{"ready": true})
 	})
-	r.POST("/v1/auth/login", func(c *gin.Context) {
+	r.POST("/v1/auth/login", limitLogin(a.DB), func(c *gin.Context) {
 		var p struct {
 			Email    string `json:"email"`
 			Password string `json:"password"`

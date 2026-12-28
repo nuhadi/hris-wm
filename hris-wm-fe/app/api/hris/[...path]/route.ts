@@ -55,7 +55,7 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
   const path = (await context.params).path.join("/");
   const search = new URL(req.url).search;
   const method = req.method;
-  if (!isAllowedHrisPath(path)) return fail(404, "Endpoint tidak tersedia.");
+  // Path allowlist & method validation run after session check for non-public endpoints (see below).
   if (method !== "GET") {
     const expectedOrigin = new URL(process.env.SITE_URL || req.url).origin;
     if (req.headers.get("origin") !== expectedOrigin) return fail(403, "Origin tidak diizinkan.");
@@ -76,15 +76,17 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
     response.cookies.set("hris_refresh", "", { ...cookieOptions, maxAge: 0 });
   };
   try {
-    if (["auth/login", "auth/refresh", "auth/logout"].includes(path)) {
-      if (method !== "POST") return fail(405, "Gunakan POST.");
+    if (method === "POST" && ["auth/login", "auth/refresh", "auth/logout"].includes(path)) {
+      let extraHeaders: HeadersInit | undefined;
       let payload: unknown;
       if (path === "auth/login") {
         const length = Number(req.headers.get("content-length") || 0);
         if (length > 4096) return fail(413, "Payload terlalu besar.");
         payload = await req.json();
+        const clientIp = req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
+        if (clientIp) extraHeaders = { "Content-Type": "application/json", "X-Real-IP": clientIp };
       } else payload = { refreshToken: jar.get("hris_refresh")?.value || "" };
-      const upstream = await callBackend(path, method, undefined, payload);
+      const upstream = await callBackend(path, method, undefined, payload, "", extraHeaders);
       const envelope = await upstream.json() as Envelope<Tokens | null>;
       if (!upstream.ok) {
         const response = fail(upstream.status, envelope.message || "Permintaan gagal.");
@@ -96,7 +98,7 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
       else if (path === "auth/login" && envelope.data) setTokens(response, envelope.data);
       return attachSessionExpiry(response, path === "auth/logout" ? undefined : jar.get("hris_refresh")?.value);
     }
-    if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) return fail(405, "Method tidak didukung.");
+    // Session check runs before allowlist/method checks so unauthenticated probes get uniform 401.
     let token = jar.get("hris_access")?.value;
     let rotated: Tokens | undefined;
     const refreshSession = () => refreshWithToken(jar.get("hris_refresh")?.value);
@@ -109,6 +111,8 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
       }
       token = rotated.accessToken;
     }
+    if (!isAllowedHrisPath(path)) return fail(404, "Endpoint tidak tersedia.");
+    if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) return fail(405, "Method tidak didukung.");
     const isMultipart = req.headers.get("content-type")?.includes("multipart/form-data");
     const payload = method === "GET" || method === "DELETE" ? undefined : isMultipart ? await req.arrayBuffer() : await req.json();
     let requestHeaders: HeadersInit | undefined = isMultipart ? { Authorization: "Bearer " + token, "Content-Type": req.headers.get("content-type") || "application/octet-stream" } : undefined;

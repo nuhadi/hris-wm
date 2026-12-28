@@ -1722,7 +1722,7 @@ func listBranches(c *gin.Context, a *auth.Service) {
 		args = append(args, status)
 		where += " AND b.status=$2"
 	}
-	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.code,b.name,b.status,(SELECT count(*) FROM employee_directory d WHERE d.branch_id=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL),b.description,b.schedule_type,COALESCE(to_char(b.fixed_start,'HH24:MI'),''),COALESCE(to_char(b.fixed_end,'HH24:MI'),''),b.fixed_days,l.latitude,l.longitude,l.radius_m,COALESCE(l.require_wifi,false),COALESCE(l.allowed_ips,'{}') FROM branches b LEFT JOIN attendance_locations l ON l.branch_id=b.id `+where+` ORDER BY b.name`, args...)
+	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.code,b.name,b.status,(SELECT count(*) FROM employee_directory d WHERE d.branch_id=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL),b.description,b.schedule_type,COALESCE(to_char(b.fixed_start,'HH24:MI'),''),COALESCE(to_char(b.fixed_end,'HH24:MI'),''),b.fixed_days,l.latitude,l.longitude,l.radius_m,COALESCE(l.require_wifi,false),COALESCE(l.allowed_ips,'{}'),COALESCE(l.require_dynamic_qr,false),COALESCE(l.require_selfie,false) FROM branches b LEFT JOIN attendance_locations l ON l.branch_id=b.id `+where+` ORDER BY b.name`, args...)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -1736,10 +1736,10 @@ func listBranches(c *gin.Context, a *auth.Service) {
 		var days []int64
 		var latitude, longitude sql.NullFloat64
 		var radius sql.NullInt64
-		var requireWifi bool
+		var requireWifi, requireDynamicQR, requireSelfie bool
 		var allowedIPs []string
-		if rows.Scan(&id, &code, &name, &status, &employeeCount, &description, &scheduleType, &fixedStart, &fixedEnd, pq.Array(&days), &latitude, &longitude, &radius, &requireWifi, pq.Array(&allowedIPs)) == nil {
-			items = append(items, gin.H{"id": id, "code": code, "name": name, "status": status, "employeeCount": employeeCount, "description": description, "scheduleType": scheduleType, "fixedStart": fixedStart, "fixedEnd": fixedEnd, "fixedDays": days, "latitude": latitude.Float64, "longitude": longitude.Float64, "radiusM": radius.Int64, "locationConfigured": latitude.Valid, "requireWifi": requireWifi, "allowedIps": allowedIPs})
+		if rows.Scan(&id, &code, &name, &status, &employeeCount, &description, &scheduleType, &fixedStart, &fixedEnd, pq.Array(&days), &latitude, &longitude, &radius, &requireWifi, pq.Array(&allowedIPs), &requireDynamicQR, &requireSelfie) == nil {
+			items = append(items, gin.H{"id": id, "code": code, "name": name, "status": status, "employeeCount": employeeCount, "description": description, "scheduleType": scheduleType, "fixedStart": fixedStart, "fixedEnd": fixedEnd, "fixedDays": days, "latitude": latitude.Float64, "longitude": longitude.Float64, "radiusM": radius.Int64, "locationConfigured": latitude.Valid, "requireWifi": requireWifi, "allowedIps": allowedIPs, "requireDynamicQr": requireDynamicQR, "requireSelfie": requireSelfie})
 		}
 	}
 	ok(c, items)

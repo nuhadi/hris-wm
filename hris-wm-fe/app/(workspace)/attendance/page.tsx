@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import { api, downloadAttendanceReportExport, type User } from "@/lib/api";
 import { QRGraphic } from "@/components/attendance-qr";
+import { AttendanceSelfieCapture } from "@/components/attendance-selfie-capture";
 import { useIsMobile } from "@/lib/use-is-mobile";
 import { AdminIcon, EmptyState, LoadingState } from "@/components/admin-ui";
 import { useToast } from "@/components/toast";
@@ -15,13 +16,13 @@ import "./attendance.css";
 
 export type Shift = { id: string; employeeId?: string; employeeName?: string; workDate: string; branchId: string; branchName?: string; start: string; end: string; off: boolean; version: number; radiusM?: number };
 type ClockEvent = { id: string; workDate: string; type: "IN" | "OUT"; at: string; distanceM: number; late?: boolean; earlyOut?: boolean };
-type ClockPreview = { type: "IN" | "OUT"; qrValue: string; latitude: number; longitude: number; accuracyM: number; branchId: string; branchName: string; workDate: string; shiftStart: string; shiftEnd: string; distanceM: number; radiusM: number; locationValid: boolean; wifiRequired?: boolean; wifiValid?: boolean; clientIp?: string; eligible: boolean; clockInAt?: string | null; message: string };
+type ClockPreview = { type: "IN" | "OUT"; qrValue: string; latitude: number; longitude: number; accuracyM: number; branchId: string; branchName: string; workDate: string; shiftStart: string; shiftEnd: string; distanceM: number; radiusM: number; locationValid: boolean; wifiRequired?: boolean; wifiValid?: boolean; selfieRequired?: boolean; clientIp?: string; eligible: boolean; clockInAt?: string | null; message: string };
 type Correction = { id: string; employeeId: string; employeeName: string; branchName?: string; workDate: string; type: "IN" | "OUT"; requestedTime: string; reason: string; status: string; reviewNote: string; reviewerName?: string; reviewedAt?: string | null; createdAt?: string; version: number };
 type Location = { branchId: string; branchName: string; latitude: number; longitude: number; radiusM: number };
 type ReportRow = { employeeId: string; employeeName: string; workDate: string; branchId: string; branchName: string; shiftStart: string; shiftEnd: string; off: boolean; scheduled?: boolean; unscheduled?: boolean; clockIn: string; clockOut: string; status: string };
 type MonthlyEmployee = { employeeId: string; employeeName: string; branchId: string; branchName: string; workdays: number; present: number; late: number; earlyOut: number; absent: number; off: number; incomplete: number; unscheduled: number };
 type Report = { items: ReportRow[]; summary: Record<string, number>; monthlyEmployees: MonthlyEmployee[]; metricsAvailable: { late: boolean; earlyOut: boolean; unscheduled: boolean }; truncated: boolean };
-type AttendanceLog = { id: string; employeeId: string; employeeName: string; workDate: string; branchId: string; branchName: string; type: "IN" | "OUT"; at: string; distanceM: number; accuracyM: number };
+type AttendanceLog = { id: string; employeeId: string; employeeName: string; workDate: string; branchId: string; branchName: string; type: "IN" | "OUT"; at: string; distanceM: number; accuracyM: number; clientIp?: string; hasSelfie?: boolean; anomalyFlags?: string[]; needsReview?: boolean };
 export type ShiftPeriod = { id: string; branchId: string; branchName: string; month: string; status: "Draft" | "Published"; version: number; publishedVersion: number; shiftCount: number };
 type CorrectionEvent = { id: string; action: string; toStatus: string; note: string; actor: string; createdAt: string };
 type Me = { month: string; shifts: Shift[]; events: ClockEvent[]; corrections: Correction[] };
@@ -407,6 +408,9 @@ export default function AttendancePage() {
   const [scanMessage, setScanMessage] = useState("");
   const [successRecord, setSuccessRecord] = useState<{ type: "IN" | "OUT"; timeWIB: string; workDate: string; branchName: string; distanceM: number; radiusM: number } | null>(null);
   const [clockPreview, setClockPreview] = useState<ClockPreview | null>(null);
+  const [selfieBlob, setSelfieBlob] = useState<Blob | null>(null);
+  const [selfieUrl, setSelfieUrl] = useState<string | null>(null);
+  const [selfieModal, setSelfieModal] = useState<AttendanceLog | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const clockKeys = useRef<Record<string, string>>({});
@@ -565,7 +569,7 @@ export default function AttendancePage() {
   async function previewScannedQr(scannedQr: string, actionType: "IN" | "OUT") {
     const trimmed = scannedQr.trim();
     if (!trimmed) { const msg = "Scan QR cabang terlebih dahulu."; setError(msg); toast(msg, "error"); return; }
-    if (!trimmed.startsWith("WMATT:")) {
+    if (!trimmed.startsWith("WMATT:") && !trimmed.startsWith("WMATT-D:")) {
       const msg = "QR tidak dikenali. Pastikan memindai QR presensi cabang yang valid.";
       setError(msg);
       setClockPreview(null);
@@ -581,6 +585,8 @@ export default function AttendancePage() {
     }
     setClockActionType(actionType);
     setClockPreview(null);
+    setSelfieBlob(null);
+    if (selfieUrl) { URL.revokeObjectURL(selfieUrl); setSelfieUrl(null); }
     setClockFlow("verify");
     setBusy(true); setError(""); setMessage("Mengambil lokasi dan memvalidasi cabang...");
     navigator.geolocation.getCurrentPosition(async position => {
@@ -610,14 +616,22 @@ export default function AttendancePage() {
     try {
       const key = `${clockPreview.workDate}-${clockPreview.type}`;
       clockKeys.current[key] ??= crypto.randomUUID();
-      const result = await api<{ late?: boolean; earlyOut?: boolean }>("attendance/clock", "POST", {
+      const payloadObj = {
         type: clockPreview.type,
         qrValue: clockPreview.qrValue,
         latitude: clockPreview.latitude,
         longitude: clockPreview.longitude,
         accuracyM: clockPreview.accuracyM,
         requestKey: clockKeys.current[key],
-      });
+      };
+      let body: unknown = payloadObj;
+      if (selfieBlob) {
+        const fd = new FormData();
+        fd.append("payload", JSON.stringify(payloadObj));
+        fd.append("selfie", selfieBlob, "selfie.jpg");
+        body = fd;
+      }
+      const result = await api<{ late?: boolean; earlyOut?: boolean }>("attendance/clock", "POST", body);
       delete clockKeys.current[key];
       const suffix = clockPreview.type === "IN" && result?.late ? " (Terlambat)" : clockPreview.type === "OUT" && result?.earlyOut ? " (Pulang awal)" : "";
       const successMsg = `Clock ${clockPreview.type === "IN" ? "In" : "Out"} berhasil${suffix}.`;
@@ -634,6 +648,8 @@ export default function AttendancePage() {
       setClockFlow("success");
       setQr("");
       setClockPreview(null);
+      setSelfieBlob(null);
+      if (selfieUrl) { URL.revokeObjectURL(selfieUrl); setSelfieUrl(null); }
       await load();
     } catch (cause) {
       const msg = (cause as Error).message;
@@ -903,7 +919,7 @@ export default function AttendancePage() {
         <AttendanceTable key={reportMonth + reportBranch + reportEmployee + reportQuery} query={reportQuery} rows={report?.items ?? []} searchText={row => [row.employeeId,row.employeeName,row.branchName,row.workDate,row.status].join(" ")} empty="Belum ada jadwal pada filter ini." head={<thead><tr><th>Tanggal</th><th>Karyawan</th><th>Cabang</th><th>Shift</th><th>IN</th><th>OUT</th><th>Status</th></tr></thead>} renderRow={row => <tr key={`${row.employeeId}-${row.workDate}`}><td>{row.workDate}</td><td>{row.employeeName}</td><td>{row.branchName}</td><td>{row.off ? "OFF" : row.shiftStart && row.shiftEnd ? `${row.shiftStart}-${row.shiftEnd}` : "Unscheduled"}</td><td>{row.clockIn || "-"}</td><td>{row.clockOut || "-"}</td><td>{row.status}</td></tr>} />
       </section>
     </>}
-    {managementAccess && tab === "qr" && <section className="panel attendance-branch-qr"><div className="list-toolbar"><h2>Branch QR</h2></div>{!can("attendance.qr.view") ? <EmptyState title="Akses QR tidak tersedia">Anda tidak memiliki izin untuk menampilkan QR cabang.</EmptyState> : <><label>Branch<select value={qrBranch} onChange={event => { setError(""); setQrIssued(""); setQrBranch(event.target.value); }}><option value="">Pilih cabang</option>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>{qrLoading && <p className="muted" role="status">Memuat QR...</p>}{qrBranch && !locations.some(location => location.branchId === qrBranch) && <EmptyState title="Lokasi/QR belum dikonfigurasi">Atur lokasi cabang melalui Master Data oleh admin.</EmptyState>}{qrIssued && <div className="attendance-qr-panel"><h3>{qrBranchName}</h3><QRGraphic value={qrIssued} /><button className="btn primary" type="button" onClick={() => void downloadBranchQr()}>Download QR (PNG)</button></div>}</>}</section>}
+    {managementAccess && tab === "qr" && <section className="panel attendance-branch-qr"><div className="list-toolbar"><h2>Branch QR</h2></div>{!can("attendance.qr.view") ? <EmptyState title="Akses QR tidak tersedia">Anda tidak memiliki izin untuk menampilkan QR cabang.</EmptyState> : <><label>Branch<select value={qrBranch} onChange={event => { setError(""); setQrIssued(""); setQrBranch(event.target.value); }}><option value="">Pilih cabang</option>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>{qrLoading && <p className="muted" role="status">Memuat QR...</p>}{qrBranch && !locations.some(location => location.branchId === qrBranch) && <EmptyState title="Lokasi/QR belum dikonfigurasi">Atur lokasi cabang melalui Master Data oleh admin.</EmptyState>}{qrIssued && <div className="attendance-qr-panel"><h3>{qrBranchName}</h3><QRGraphic value={qrIssued} /><div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}><button className="btn primary" type="button" onClick={() => void downloadBranchQr()}>Download QR (PNG)</button><Link className="btn" href={`/attendance/kiosk/${qrBranch}`} target="_blank">Buka QR Kiosk (Dinamis)</Link></div></div>}</>}</section>}
     {managementAccess && tab === "logs" && <>
       <div className="panel ps-filter-card">
         <input className="ps-search-input" aria-label="Cari attendance logs" placeholder="Cari karyawan atau cabang..." value={logQuery} onChange={event => setLogQuery(event.target.value)} />
@@ -912,7 +928,7 @@ export default function AttendancePage() {
       </div>
       <section className="panel ps-table-card attendance-card attendance-management-card">
         {logsTruncated && <p className="attendance-alert" style={{ margin: "12px 16px 0" }}>Hasil mencapai batas 10.000 event. Saring berdasarkan cabang atau tanggal.</p>}
-        <AttendanceTable key={logDate + reportBranch + logQuery} query={logQuery} rows={logs} searchText={row => [row.employeeId,row.employeeName,row.branchName,row.type,row.workDate].join(" ")} empty="Tidak ada event presensi untuk filter ini." head={<thead><tr><th>Employee ID</th><th>Employee Name</th><th>Date</th><th>Branch</th><th>Event</th><th>Time (WIB)</th><th>Distance</th><th>GPS Accuracy</th></tr></thead>} renderRow={row => <tr key={row.id}><td>{row.employeeId}</td><td>{row.employeeName}</td><td>{row.workDate}</td><td>{row.branchName}</td><td>{row.type === "IN" ? "Clock In" : "Clock Out"}</td><td>{formatTime(row.at)}</td><td>{row.distanceM} m</td><td>{Math.round(row.accuracyM)} m</td></tr>} />
+        <AttendanceTable key={logDate + reportBranch + logQuery} query={logQuery} rows={logs} searchText={row => [row.employeeId,row.employeeName,row.branchName,row.type,row.workDate,(row.anomalyFlags??[]).join(" ")].join(" ")} empty="Tidak ada event presensi untuk filter ini." head={<thead><tr><th>Employee ID</th><th>Employee Name</th><th>Date</th><th>Branch</th><th>Event</th><th>Time (WIB)</th><th>Distance</th><th>GPS Accuracy</th><th>Review / IP</th><th>Selfie</th></tr></thead>} renderRow={row => <tr key={row.id}><td>{row.employeeId}</td><td>{row.employeeName}</td><td>{row.workDate}</td><td>{row.branchName}</td><td>{row.type === "IN" ? "Clock In" : "Clock Out"}</td><td>{formatTime(row.at)}</td><td>{row.distanceM} m</td><td>{Math.round(row.accuracyM)} m</td><td>{row.needsReview ? <><strong style={{ color: "#b91c1c" }}>Perlu Review</strong><div><small className="muted">{(row.anomalyFlags ?? []).join(", ")}</small></div></> : <span className="muted">Normal</span>}{row.clientIp ? <div><small className="muted">{row.clientIp}</small></div> : null}</td><td>{row.hasSelfie ? <button type="button" className="btn sm" onClick={() => setSelfieModal(row)}>Lihat Selfie</button> : <span className="muted">—</span>}</td></tr>} />
       </section>
     </>}
     {requestOpen && personalAccess && can("attendance.correct") && <div className="admin-modal-backdrop attendance-request-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setRequestOpen(false); }}><section className="admin-modal attendance-request-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-request-title" onMouseDown={event => event.stopPropagation()}><div className="admin-modal-head"><div><h2 id="attendance-request-title">Request Attendance</h2><p>Pengajuan akan masuk ke HR untuk ditinjau.</p></div><button type="button" className="admin-icon-button" aria-label="Tutup form" disabled={busy} onClick={() => setRequestOpen(false)}>×</button></div><form className="attendance-request-form" onSubmit={event => { event.preventDefault(); const entries = correction.type === "BOTH" ? [{ type: "IN", requestedTime: correction.requestedTime }, { type: "OUT", requestedTime: correction.requestedOutTime }] : [{ type: correction.type, requestedTime: correction.type === "OUT" ? correction.requestedOutTime : correction.requestedTime }]; const currentTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date()); if (correction.workDate === today && entries.some(entry => entry.requestedTime > currentTime)) { toast("Jam presensi tidak boleh melewati waktu sekarang.", "error"); return; } if (correction.type === "BOTH" && correction.requestedOutTime <= correction.requestedTime) { toast("Jam Clock Out harus setelah Clock In.", "error"); return; } if (correction.type === "OUT" && requestInActual && correction.requestedOutTime <= requestInActual) { toast("Jam Clock Out harus setelah Clock In aktual.", "error"); return; } if (correction.type === "IN" && requestOutActual && correction.requestedTime >= requestOutActual) { toast("Jam Clock In harus sebelum Clock Out aktual.", "error"); return; } setError(""); void act(async () => { if (correction.type === "BOTH") { await api("attendance/corrections/batch", "POST", { workDate: correction.workDate, reason: correction.reason, entries }); return; } await api("attendance/corrections", "POST", { workDate: correction.workDate, ...entries[0], reason: correction.reason }); }, correction.type === "BOTH" ? "Pengajuan Clock In dan Clock Out dikirim ke HR." : "Koreksi dikirim ke HR.").then(ok => { if (ok) { setRequestOpen(false); setCorrection({ workDate: today, type: "IN", requestedTime: "09:00", requestedOutTime: "17:00", reason: "" }); } }); }}><div className="attendance-request-grid"><label className="attendance-full-field">Assigned Branch<input value={requestShift?.branchName ?? "Mengikuti cabang pada tanggal pengajuan"} readOnly /></label><label>Attendance Date<input type="date" max={today} value={correction.workDate} onChange={event => setCorrection({ ...correction, workDate: event.target.value })} required /></label><label>Request Type<select value={correction.type} onChange={event => setCorrection({ ...correction, type: event.target.value as "IN" | "OUT" | "BOTH" })}><option value="IN">Clock In</option><option value="OUT">Clock Out</option><option value="BOTH">Clock In &amp; Clock Out</option></select></label>{correction.type !== "OUT" && <label className={correction.type === "IN" ? "attendance-full-field" : ""}>Clock In Time (WIB)<input type="time" value={correction.requestedTime} onChange={event => setCorrection({ ...correction, requestedTime: event.target.value })} required /></label>}{correction.type !== "IN" && <label className={correction.type === "OUT" ? "attendance-full-field" : ""}>Clock Out Time (WIB)<input type="time" value={correction.requestedOutTime} onChange={event => setCorrection({ ...correction, requestedOutTime: event.target.value })} required /></label>}<label className="attendance-full-field">Reason<textarea value={correction.reason} onChange={event => setCorrection({ ...correction, reason: event.target.value })} minLength={10} maxLength={1000} placeholder="Jelaskan kenapa presensi normal tidak dapat dilakukan..." required /></label></div><div className="attendance-request-preview"><strong>Ringkasan Perubahan ({correction.workDate})</strong><div><span>Record Aktual</span><span>In: {requestInActual || "Belum ada"} · Out: {requestOutActual || "Belum ada"}</span></div><div><span>Usulan Baru</span><span>{correction.type === "IN" ? `Clock In → ${correction.requestedTime} WIB` : correction.type === "OUT" ? `Clock Out → ${correction.requestedOutTime} WIB` : `In → ${correction.requestedTime} WIB · Out → ${correction.requestedOutTime} WIB`}</span></div></div><p className="attendance-request-note">Pengajuan tidak langsung mencatat presensi. HR akan memeriksa alasan dan waktu yang diajukan.</p><div className="admin-modal-actions"><button className="btn" type="button" disabled={busy} onClick={() => setRequestOpen(false)}>Batal</button><button className="btn primary" type="submit" disabled={busy}>{busy ? "Mengirim…" : "Kirim Request"}</button></div></form></section></div>}
@@ -1043,13 +1059,22 @@ export default function AttendancePage() {
                     </div>
                   )}
                 </div>
+                {clockPreview?.selfieRequired && passed && (
+                  <AttendanceSelfieCapture
+                    capturedUrl={selfieUrl}
+                    onCapture={(blob, url) => {
+                      setSelfieBlob(blob);
+                      setSelfieUrl(url);
+                    }}
+                  />
+                )}
                 {errMsg && <div className="a77-error" role="alert">{errMsg}</div>}
                 {busy ? (
                   <button type="button" className="btn a77-main-btn" onClick={() => { setClockPreview(null); setError(""); setClockFlow("scan"); }}>
                     Cancel
                   </button>
                 ) : passed ? (
-                  <button type="button" className="btn primary a77-main-btn" disabled={busy} onClick={() => void confirmClock()}>
+                  <button type="button" className="btn primary a77-main-btn" disabled={busy || (clockPreview?.selfieRequired && !selfieBlob)} onClick={() => void confirmClock()}>
                     Confirm {clockActionType === "IN" ? "Clock In" : "Clock Out"}
                   </button>
                 ) : (
@@ -1091,6 +1116,20 @@ export default function AttendancePage() {
               </button>
             </div>
           )}
+        </section>
+      </div>
+    )}
+    {selfieModal && (
+      <div className="admin-modal-backdrop attendance-request-backdrop" role="presentation" onMouseDown={() => setSelfieModal(null)}>
+        <section className="admin-modal attendance-request-modal" role="dialog" aria-modal="true" onMouseDown={event => event.stopPropagation()} style={{ maxWidth: 460 }}>
+          <div className="admin-modal-head">
+            <div><h2>Selfie Presensi</h2><p>{selfieModal.employeeName} · {selfieModal.workDate} · {formatTime(selfieModal.at)} WIB</p></div>
+            <button type="button" className="admin-icon-button" aria-label="Tutup foto selfie" onClick={() => setSelfieModal(null)}>×</button>
+          </div>
+          <img src={`/api/hris/attendance/logs/${encodeURIComponent(selfieModal.id)}/selfie`} alt={`Selfie ${selfieModal.employeeName}`} style={{ width: "100%", borderRadius: 10, maxHeight: 380, objectFit: "cover" }} />
+          <div className="admin-modal-actions">
+            <button type="button" className="btn primary" onClick={() => setSelfieModal(null)}>Tutup</button>
+          </div>
         </section>
       </div>
     )}

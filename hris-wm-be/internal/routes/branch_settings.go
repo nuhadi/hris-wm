@@ -13,16 +13,18 @@ import (
 )
 
 type branchSettings struct {
-	Latitude     *float64  `json:"latitude"`
-	Longitude    *float64  `json:"longitude"`
-	RadiusM      *int      `json:"radiusM"`
-	RequireWifi  *bool     `json:"requireWifi"`
-	AllowedIPs   *[]string `json:"allowedIps"`
-	ScheduleType *string   `json:"scheduleType"`
-	FixedStart   *string   `json:"fixedStart"`
-	FixedEnd     *string   `json:"fixedEnd"`
-	FixedDays    *[]int    `json:"fixedDays"`
-	Description  *string   `json:"description"`
+	Latitude         *float64  `json:"latitude"`
+	Longitude        *float64  `json:"longitude"`
+	RadiusM          *int      `json:"radiusM"`
+	RequireWifi      *bool     `json:"requireWifi"`
+	AllowedIPs       *[]string `json:"allowedIps"`
+	RequireDynamicQR *bool     `json:"requireDynamicQr"`
+	RequireSelfie    *bool     `json:"requireSelfie"`
+	ScheduleType     *string   `json:"scheduleType"`
+	FixedStart       *string   `json:"fixedStart"`
+	FixedEnd         *string   `json:"fixedEnd"`
+	FixedDays        *[]int    `json:"fixedDays"`
+	Description      *string   `json:"description"`
 }
 
 func normalizeAllowedIPs(raw []string) ([]string, string) {
@@ -122,16 +124,13 @@ func validateBranchSettings(p branchSettings, creating bool) string {
 
 func saveBranchLocation(ctx context.Context, tx *sql.Tx, branchID, actorID string, p branchSettings) error {
 	if p.Latitude == nil {
-		if p.RequireWifi != nil || p.AllowedIPs != nil {
-			reqWifi := p.RequireWifi != nil && *p.RequireWifi
+		if p.RequireWifi != nil || p.AllowedIPs != nil || p.RequireDynamicQR != nil || p.RequireSelfie != nil {
 			ips := []string{}
-			if p.AllowedIPs != nil {
+			hasIPs := p.AllowedIPs != nil
+			if hasIPs {
 				ips = *p.AllowedIPs
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE attendance_locations SET require_wifi=COALESCE($2,require_wifi),allowed_ips=COALESCE($3,allowed_ips),updated_by=$4,updated_at=now() WHERE branch_id=$1`, branchID, p.RequireWifi, pq.Array(ips), actorID)
-			if p.RequireWifi == nil && !reqWifi {
-				return err
-			}
+			_, err := tx.ExecContext(ctx, `UPDATE attendance_locations SET require_wifi=COALESCE($2,require_wifi),allowed_ips=CASE WHEN $3 THEN $4 ELSE allowed_ips END,require_dynamic_qr=COALESCE($5,require_dynamic_qr),require_selfie=COALESCE($6,require_selfie),updated_by=$7,updated_at=now() WHERE branch_id=$1`, branchID, p.RequireWifi, hasIPs, pq.Array(ips), p.RequireDynamicQR, p.RequireSelfie, actorID)
 			return err
 		}
 		return nil
@@ -142,11 +141,13 @@ func saveBranchLocation(ctx context.Context, tx *sql.Tx, branchID, actorID strin
 	}
 	secret := base64.RawURLEncoding.EncodeToString(token)
 	reqWifi := p.RequireWifi != nil && *p.RequireWifi
+	reqDynamic := p.RequireDynamicQR != nil && *p.RequireDynamicQR
+	reqSelfie := p.RequireSelfie != nil && *p.RequireSelfie
 	ips := []string{}
 	if p.AllowedIPs != nil {
 		ips = *p.AllowedIPs
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,require_wifi,allowed_ips,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(branch_id) DO UPDATE SET latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,radius_m=EXCLUDED.radius_m,require_wifi=CASE WHEN $9 THEN EXCLUDED.require_wifi ELSE attendance_locations.require_wifi END,allowed_ips=CASE WHEN $10 THEN EXCLUDED.allowed_ips ELSE attendance_locations.allowed_ips END,updated_by=EXCLUDED.updated_by,updated_at=now()`, branchID, *p.Latitude, *p.Longitude, *p.RadiusM, secret, reqWifi, pq.Array(ips), actorID, p.RequireWifi != nil, p.AllowedIPs != nil)
+	_, err := tx.ExecContext(ctx, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,require_wifi,allowed_ips,require_dynamic_qr,require_selfie,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(branch_id) DO UPDATE SET latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,radius_m=EXCLUDED.radius_m,require_wifi=CASE WHEN $11 THEN EXCLUDED.require_wifi ELSE attendance_locations.require_wifi END,allowed_ips=CASE WHEN $12 THEN EXCLUDED.allowed_ips ELSE attendance_locations.allowed_ips END,require_dynamic_qr=CASE WHEN $13 THEN EXCLUDED.require_dynamic_qr ELSE attendance_locations.require_dynamic_qr END,require_selfie=CASE WHEN $14 THEN EXCLUDED.require_selfie ELSE attendance_locations.require_selfie END,updated_by=EXCLUDED.updated_by,updated_at=now()`, branchID, *p.Latitude, *p.Longitude, *p.RadiusM, secret, reqWifi, pq.Array(ips), reqDynamic, reqSelfie, actorID, p.RequireWifi != nil, p.AllowedIPs != nil, p.RequireDynamicQR != nil, p.RequireSelfie != nil)
 	return err
 }
 

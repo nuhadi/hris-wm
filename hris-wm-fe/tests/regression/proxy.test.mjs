@@ -21,6 +21,8 @@ const backlogs = {
     "attendance/me",
     "attendance/shifts",
     "attendance/clock",
+    "attendance/locations/br-1/qr-kiosk",
+    "attendance/logs/log-123/selfie",
     "attendance/corrections/correction-123/events",
   ],
   "WeGrow": [

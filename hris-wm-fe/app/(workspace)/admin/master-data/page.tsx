@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { QRGraphic } from "@/components/attendance-qr";
 
-type Master = { id: string; code: string; name: string; status: string; employeeCount?: number; latitude?:number; longitude?:number; radiusM?:number; locationConfigured?:boolean; requireWifi?:boolean; allowedIps?:string[]; scheduleType?:"monthly"|"fixed"; fixedStart?:string; fixedEnd?:string; fixedDays?:number[]; description?:string };
+type Master = { id: string; code: string; name: string; status: string; employeeCount?: number; latitude?:number; longitude?:number; radiusM?:number; locationConfigured?:boolean; requireWifi?:boolean; allowedIps?:string[]; requireDynamicQr?:boolean; requireSelfie?:boolean; scheduleType?:"monthly"|"fixed"; fixedStart?:string; fixedEnd?:string; fixedDays?:number[]; description?:string };
 type Kind = "branches" | "divisions";
 type ShiftType = { id: string; code: string; name: string; start: string; end: string; off: boolean };
 
@@ -32,6 +32,8 @@ export default function MasterDataPage() {
   const [fixedDays, setFixedDays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [requireWifi, setRequireWifi] = useState(false);
   const [allowedIpsText, setAllowedIpsText] = useState("");
+  const [requireDynamicQr, setRequireDynamicQr] = useState(false);
+  const [requireSelfie, setRequireSelfie] = useState(false);
   const [qrValue,setQrValue]=useState("");
   const [qrBranch,setQrBranch]=useState("");
   const toast = useToast();
@@ -48,7 +50,7 @@ export default function MasterDataPage() {
   useEffect(() => { api<{ items: ShiftType[] }>("attendance/shift-types").then(res => setShiftTypes(res.items.filter(s => !s.off))).catch(() => setShiftTypes([])); }, []);
   useEffect(() => { if(kind!=="branches")return;const timer=setTimeout(()=>{setPage(1);void load()},250);return()=>clearTimeout(timer) }, [q,statusFilter]);
   async function saveMaster(body: Record<string, unknown>, target: Master | null) { setBusy(true); try { if (target) await api(`${endpoint(kind)}/${target.id}`, "PATCH", body); else await api(endpoint(kind), "POST", body); setOpen(false); setEditing(null); toast(target ? "Data berhasil diperbarui." : "Data berhasil dibuat.", "success"); await load(); } catch (e) { toast((e as Error).message); } finally { setBusy(false); } }
-  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); const parsedIps = allowedIpsText.split(/[\s,]+/).map(v => v.trim()).filter(Boolean); const branchFields = kind==="branches"?{latitude:Number(form.get("latitude")),longitude:Number(form.get("longitude")),radiusM:Number(form.get("radiusM")),requireWifi,allowedIps:parsedIps,scheduleType,fixedStart:scheduleType==="fixed"?String(form.get("fixedStart")||""):undefined,fixedEnd:scheduleType==="fixed"?String(form.get("fixedEnd")||""):undefined,fixedDays:scheduleType==="fixed"?form.getAll("fixedDays").map(Number):undefined,description:String(form.get("description")||"")}:{}; const body = { code: String(form.get("code") || ""), name: String(form.get("name") || ""), status: String(form.get("status") || editing?.status || "Active"),...branchFields }; if (editing) { // Branch code is immutable and PATCH /admin/branches/:id does not accept it.
+  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); const parsedIps = allowedIpsText.split(/[\s,]+/).map(v => v.trim()).filter(Boolean); const branchFields = kind==="branches"?{latitude:Number(form.get("latitude")),longitude:Number(form.get("longitude")),radiusM:Number(form.get("radiusM")),requireWifi,allowedIps:parsedIps,requireDynamicQr,requireSelfie,scheduleType,fixedStart:scheduleType==="fixed"?String(form.get("fixedStart")||""):undefined,fixedEnd:scheduleType==="fixed"?String(form.get("fixedEnd")||""):undefined,fixedDays:scheduleType==="fixed"?form.getAll("fixedDays").map(Number):undefined,description:String(form.get("description")||"")}:{}; const body = { code: String(form.get("code") || ""), name: String(form.get("name") || ""), status: String(form.get("status") || editing?.status || "Active"),...branchFields }; if (editing) { // Branch code is immutable and PATCH /admin/branches/:id does not accept it.
       const updateBody = kind === "branches" ? { name: body.name, status: body.status, ...branchFields } : body;
       if (kind === "branches" && body.status !== editing.status) { setConfirmBranchEdit({ item: editing, body: updateBody, nextStatus: body.status }); return; }
       await saveMaster(updateBody, editing);
@@ -63,6 +65,8 @@ export default function MasterDataPage() {
     setFixedDays([1, 2, 3, 4, 5]);
     setRequireWifi(false);
     setAllowedIpsText("");
+    setRequireDynamicQr(false);
+    setRequireSelfie(false);
     setOpen(true);
   }
   function toggleFixedDay(dayIndex: number) {
@@ -98,7 +102,8 @@ export default function MasterDataPage() {
         <button className="btn sm" type="button" onClick={()=>{setQ("");setStatusFilter("")}}>Reset</button>
       </div>
     )}
-    <section className="panel ps-table-card">{!items ? <div style={{ padding: 20 }}><LoadingState /></div> : items.length === 0 ? <div style={{ padding: 20 }}><EmptyState title={`Belum ada ${title.toLowerCase()}`}>Tambahkan data master baru.</EmptyState></div> : <div className="table-scroll"><table><thead><tr>{kind === "branches" ? <><th>Branch</th><th>Code</th><th>Employees</th><th>Geofence</th><th>Status</th><th>Action</th></> : <><th>Code</th><th>Nama</th><th>Status</th><th>Action</th></>}</tr></thead><tbody>{items.slice((page-1)*10,page*10).map(item => <tr key={item.id}>{kind === "branches" ? <><td><strong>{item.name}</strong></td><td>{item.code}</td><td>{item.employeeCount ?? 0}</td><td>{item.locationConfigured ? <><div>{item.radiusM} m</div><small className="muted">{item.latitude}, {item.longitude}</small><div><small className="muted">{item.requireWifi ? `Wi-Fi: Wajib (${item.allowedIps?.length ?? 0} IP)` : "Wi-Fi: Bebas"}</small></div></> : "Belum diatur"}</td></> : <><td>{item.code}</td><td><strong>{item.name}</strong></td></>}<td><StatusBadge active={item.status === "Active"} on="Aktif" off="Nonaktif" /></td><td><ActionButton variant="edit" onClick={() => { setEditing(item); setScheduleType(item.scheduleType ?? "monthly"); const matched = shiftTypes.find(s => s.start === item.fixedStart && s.end === item.fixedEnd); setFixedShiftId(matched?.id ?? shiftTypes[0]?.id ?? ""); setFixedDays(item.fixedDays ?? [1, 2, 3, 4, 5]); setRequireWifi(Boolean(item.requireWifi)); setAllowedIpsText((item.allowedIps ?? []).join(", ")); setOpen(true); }}>Edit</ActionButton>{kind === "branches" && item.locationConfigured && <button className="btn sm" type="button" onClick={() => void showBranchQR(item)}>Lihat QR</button>}{kind === "branches" && <ActionButton variant={item.status === "Active" ? "deactivate" : "activate"} disabled={busy} onClick={() => void changeBranchStatus(item)}>{item.status === "Active" ? "Deactivate" : "Activate"}</ActionButton>}</td></tr>)}</tbody></table></div>}{items&&items.length>0&&<div className="ps-table-footer"><span>Menampilkan {items.slice((page-1)*10,page*10).length} dari {items.length} {title.toLowerCase()}</span><div className="admin-pagination" style={{ marginTop: 0 }}><button className="btn" disabled={page<=1} onClick={()=>setPage(page-1)}>Sebelumnya</button><span>Halaman {page} dari {Math.max(1,Math.ceil(items.length/10))}</span><button className="btn" disabled={page>=Math.ceil(items.length/10)} onClick={()=>setPage(page+1)}>Berikutnya</button></div></div>}</section>
+    <section className="panel ps-table-card">{!items ? <div style={{ padding: 20 }}><LoadingState /></div> : items.length === 0 ? <div style={{ padding: 20 }}><EmptyState title={`Belum ada ${title.toLowerCase()}`}>Tambahkan data master baru.</EmptyState></div> : <div className="table-scroll"><table><thead><tr>{kind === "branches" ? <><th>Branch</th><th>Code</th><th>Employees</th><th>Geofence</th><th>Status</th><th>Action</th></> : <><th>Code</th><th>Nama</th><th>Status</th><th>Action</th></>}</tr></thead><tbody>{items.slice((page-1)*10,page*10).map(item => <tr key={item.id}>{kind === "branches" ? <><td><strong>{item.name}</strong></td><td>{item.code}</td><td>{item.employeeCount ?? 0}</td><td>{item.locationConfigured ? <><div>{item.radiusM} m</div><small className="muted">{item.latitude}, {item.longitude}</small><div><small className="muted">{item.requireWifi ? `Wi-Fi: Wajib (${item.allowedIps?.length ?? 0} IP)` : "Wi-Fi: Bebas"}{item.requireDynamicQr ? " · QR Dinamis" : ""}{item.requireSelfie ? " · Selfie" : ""}</small></div></> : "Belum diatur"}</td></> : <><td>{item.code}</td><td><strong>{item.name}</strong></td></>}<td><StatusBadge active={item.status === "Active"} on="Aktif" off="Nonaktif" /></td><td><ActionButton variant="edit" onClick={() => { setEditing(item); setScheduleType(item.scheduleType ?? "monthly"); const matched = shiftTypes.find(s => s.start === item.fixedStart && s.end === item.fixedEnd); setFixedShiftId(matched?.id ?? shiftTypes[0]?.id ?? ""); setFixedDays(item.fixedDays ?? [1, 2, 3, 4, 5]); setRequireWifi(Boolean(item.requireWifi)); setAllowedIpsText((item.allowedIps ?? []).join(", ")); setRequireDynamicQr(Boolean(item.requireDynamicQr)); setRequireSelfie(Boolean(item.requireSelfie)); setOpen(true); }}>Edit</ActionButton>{kind === "branches" && item.locationConfigured && <button className="btn sm" type="button" onClick={() => void showBranchQR(item)}>Lihat QR</button>}
+{kind === "branches" && item.locationConfigured && <a className="btn sm" href={`/attendance/kiosk/${item.id}`} target="_blank" rel="noreferrer">QR Kiosk</a>}{kind === "branches" && <ActionButton variant={item.status === "Active" ? "deactivate" : "activate"} disabled={busy} onClick={() => void changeBranchStatus(item)}>{item.status === "Active" ? "Deactivate" : "Activate"}</ActionButton>}</td></tr>)}</tbody></table></div>}{items&&items.length>0&&<div className="ps-table-footer"><span>Menampilkan {items.slice((page-1)*10,page*10).length} dari {items.length} {title.toLowerCase()}</span><div className="admin-pagination" style={{ marginTop: 0 }}><button className="btn" disabled={page<=1} onClick={()=>setPage(page-1)}>Sebelumnya</button><span>Halaman {page} dari {Math.max(1,Math.ceil(items.length/10))}</span><button className="btn" disabled={page>=Math.ceil(items.length/10)} onClick={()=>setPage(page+1)}>Berikutnya</button></div></div>}</section>
     {open && <div className="admin-modal-backdrop"><section className="admin-modal branch-settings-modal" role="dialog" aria-modal="true"><div className="admin-modal-head"><div><p className="eyebrow">MASTER DATA</p><h2>{editing ? `Edit ${title}` : `Tambah ${title}`}</h2></div><button type="button" className="admin-icon-button" onClick={() => setOpen(false)}><AdminIcon name="close" /></button></div><form className="admin-user-form" onSubmit={submit}><label>Code<input name="code" required defaultValue={editing?.code ?? ""} disabled={Boolean(editing)} /></label><label>Nama<input name="name" required defaultValue={editing?.name ?? ""} /></label>{kind === "branches" && <><label>Latitude<input name="latitude" type="number" step="any" min="-90" max="90" required defaultValue={editing?.locationConfigured ? editing.latitude : ""} /></label><label>Longitude<input name="longitude" type="number" step="any" min="-180" max="180" required defaultValue={editing?.locationConfigured ? editing.longitude : ""} /></label><label>Radius (meter)<input name="radiusM" type="number" min="20" max="2000" required defaultValue={editing?.radiusM ?? 100} /></label>
 <div className="branch-fixed-card">
   <label className="branch-wifi-toggle">
@@ -117,6 +122,22 @@ export default function MasterDataPage() {
       <p className="branch-fixed-note">Pisahkan dengan koma atau baris baru jika lebih dari satu IP atau subnet.</p>
     </>
   )}
+</div>
+<div className="branch-fixed-card">
+  <label className="branch-wifi-toggle">
+    <div className="branch-fixed-head">
+      <strong>Wajib QR Dinamis (Layar Kiosk)</strong>
+      <p>QR berubah tiap 30 detik di layar kantor agar tidak bisa difoto dari rumah.</p>
+    </div>
+    <input type="checkbox" checked={requireDynamicQr} onChange={e => setRequireDynamicQr(e.target.checked)} />
+  </label>
+  <label className="branch-wifi-toggle">
+    <div className="branch-fixed-head">
+      <strong>Wajib Selfie Kamera Saat Absen</strong>
+      <p>Karyawan wajib mengambil foto selfie langsung dari kamera saat Clock In/Out.</p>
+    </div>
+    <input type="checkbox" checked={requireSelfie} onChange={e => setRequireSelfie(e.target.checked)} />
+  </label>
 </div>
 <label>Schedule type<select name="scheduleType" value={scheduleType} onChange={event=>setScheduleType(event.target.value as "monthly"|"fixed")}><option value="monthly">Monthly Schedule</option><option value="fixed">Fixed Schedule</option></select></label>{scheduleType==="fixed" && (
   <div className="branch-fixed-card">

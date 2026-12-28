@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"github.com/segmentio/ksuid"
 	"hris-wm-be/internal/auth"
 )
@@ -407,6 +408,10 @@ type attendanceLogRow struct {
 	At           time.Time `json:"at"`
 	DistanceM    int       `json:"distanceM"`
 	AccuracyM    float64   `json:"accuracyM"`
+	ClientIP     string    `json:"clientIp"`
+	HasSelfie    bool      `json:"hasSelfie"`
+	AnomalyFlags []string  `json:"anomalyFlags"`
+	NeedsReview  bool      `json:"needsReview"`
 }
 
 func attendanceLogs(c *gin.Context, a *auth.Service) {
@@ -427,7 +432,7 @@ func attendanceLogs(c *gin.Context, a *auth.Service) {
 			return
 		}
 	}
-	rows, err := a.DB.QueryContext(c, `SELECT e.id,e.employee_id,u.name,e.work_date::text,e.branch_id,b.name,e.event_type,e.occurred_at,e.distance_m,e.accuracy_m
+	rows, err := a.DB.QueryContext(c, `SELECT e.id,e.employee_id,u.name,e.work_date::text,e.branch_id,b.name,e.event_type,e.occurred_at,e.distance_m,e.accuracy_m,e.client_ip,e.selfie_key<>'',e.anomaly_flags
  FROM attendance_events e JOIN users u ON u.id=e.employee_id JOIN branches b ON b.id=e.branch_id
  WHERE ($1='' OR e.work_date=$1::date) AND ($2='' OR e.branch_id=$2)
  ORDER BY e.occurred_at DESC LIMIT 10000`, date, branch)
@@ -439,10 +444,14 @@ func attendanceLogs(c *gin.Context, a *auth.Service) {
 	items := []attendanceLogRow{}
 	for rows.Next() {
 		var item attendanceLogRow
-		if err = rows.Scan(&item.ID, &item.EmployeeID, &item.EmployeeName, &item.WorkDate, &item.BranchID, &item.BranchName, &item.Type, &item.At, &item.DistanceM, &item.AccuracyM); err != nil {
+		if err = rows.Scan(&item.ID, &item.EmployeeID, &item.EmployeeName, &item.WorkDate, &item.BranchID, &item.BranchName, &item.Type, &item.At, &item.DistanceM, &item.AccuracyM, &item.ClientIP, &item.HasSelfie, pq.Array(&item.AnomalyFlags)); err != nil {
 			writeError(c, err)
 			return
 		}
+		if item.AnomalyFlags == nil {
+			item.AnomalyFlags = []string{}
+		}
+		item.NeedsReview = len(item.AnomalyFlags) > 0
 		items = append(items, item)
 	}
 	if err = rows.Err(); err != nil {

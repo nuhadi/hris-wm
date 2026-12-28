@@ -36,7 +36,7 @@ export function AttendanceSelfieCapture({
     stopCamera();
     setCamError("");
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCamError("Kamera tidak tersedia di browser ini.");
+      setCamError("Camera is not available in this browser.");
       return;
     }
     setStarting(true);
@@ -51,7 +51,7 @@ export function AttendanceSelfieCapture({
         await videoRef.current.play().catch(() => {});
       }
     } catch (cause) {
-      setCamError((cause as Error).message || "Izin kamera ditolak.");
+      setCamError((cause as Error).message || "Camera permission denied.");
     } finally {
       setStarting(false);
     }
@@ -100,14 +100,14 @@ export function AttendanceSelfieCapture({
 
   return (
     <div className="a77-scanner-body">
-      <h2>{capturedUrl ? "Preview Foto Selfie" : "Ambil Foto Selfie"}</h2>
-      <p>{branchName} · {capturedUrl ? "Periksa hasil foto sebelum konfirmasi." : "Posisikan wajah di dalam bingkai kamera."}</p>
+      <h2>{capturedUrl ? "Selfie Preview" : "Take a Selfie"}</h2>
+      <p>{branchName} · {capturedUrl ? "Review your photo before confirming." : "Center your face inside the camera frame."}</p>
 
       <div className="a77-camera">
         {capturedUrl ? (
           <img
             src={capturedUrl}
-            alt="Preview selfie presensi"
+            alt="Attendance selfie preview"
             style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
           />
         ) : (
@@ -126,7 +126,7 @@ export function AttendanceSelfieCapture({
             />
             {(starting || camError) && (
               <div className="a77-camera-placeholder">
-                <span>{camError || "Membuka kamera…"}</span>
+                <span>{camError || "Opening camera…"}</span>
               </div>
             )}
           </>
@@ -148,10 +148,10 @@ export function AttendanceSelfieCapture({
               disabled={busy || !hasBlob}
               onClick={onConfirm}
             >
-              {busy ? "Mengirim…" : `Confirm ${actionType === "IN" ? "Clock In" : "Clock Out"}`}
+              {busy ? "Submitting…" : `Confirm ${actionType === "IN" ? "Clock In" : "Clock Out"}`}
             </button>
             <button type="button" className="a77-camera-retry" disabled={busy} onClick={retake}>
-              Foto Ulang
+              Retake
             </button>
           </>
         ) : (
@@ -162,7 +162,7 @@ export function AttendanceSelfieCapture({
               disabled={starting || !!camError}
               onClick={takePhoto}
             >
-              Ambil Foto
+              Take Photo
             </button>
             <button
               type="button"
@@ -170,7 +170,7 @@ export function AttendanceSelfieCapture({
               disabled={starting}
               onClick={() => setFacingMode((prev) => (prev === "user" ? "environment" : "user"))}
             >
-              Balik Kamera ({facingMode === "user" ? "Depan" : "Belakang"})
+              Flip Camera ({facingMode === "user" ? "Front" : "Back"})
             </button>
           </>
         )}

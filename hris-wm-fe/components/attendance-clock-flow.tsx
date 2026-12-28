@@ -371,7 +371,7 @@ export function AttendanceClockOverlay({
               : clockFlow === "verify"
                 ? "Attendance Verification"
                 : clockFlow === "selfie"
-                  ? "Selfie Verifikasi"
+                  ? "Selfie Verification"
                   : "Attendance Success"}
           </b>
           <span />
@@ -485,8 +485,8 @@ export function AttendanceClockOverlay({
                       </svg>
                     </span>
                     <div>
-                      <b>Wi-Fi Kantor</b>
-                      <small>{clockPreview.wifiValid ? "Terhubung ke IP Wi-Fi cabang" : `Bukan IP Wi-Fi kantor cabang${clockPreview.clientIp ? ` (${clockPreview.clientIp})` : ""}`}</small>
+                      <b>Office Wi-Fi</b>
+                      <small>{clockPreview.wifiValid ? "Connected to branch Wi-Fi" : `Not on branch Wi-Fi${clockPreview.clientIp ? ` (${clockPreview.clientIp})` : ""}`}</small>
                     </div>
                   </div>
                 )}
@@ -499,7 +499,7 @@ export function AttendanceClockOverlay({
               ) : passed ? (
                 clockPreview?.selfieRequired ? (
                   <button type="button" className="btn primary a77-main-btn" onClick={() => { setError(""); setClockFlow("selfie"); }}>
-                    Lanjut Ambil Selfie
+                    Continue to Selfie
                   </button>
                 ) : (
                   <button type="button" className="btn primary a77-main-btn" disabled={busy} onClick={() => void confirmClock()}>

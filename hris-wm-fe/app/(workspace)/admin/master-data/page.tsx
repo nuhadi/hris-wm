@@ -102,39 +102,39 @@ export default function MasterDataPage() {
         <button className="btn sm" type="button" onClick={()=>{setQ("");setStatusFilter("")}}>Reset</button>
       </div>
     )}
-    <section className="panel ps-table-card">{!items ? <div style={{ padding: 20 }}><LoadingState /></div> : items.length === 0 ? <div style={{ padding: 20 }}><EmptyState title={`Belum ada ${title.toLowerCase()}`}>Tambahkan data master baru.</EmptyState></div> : <div className="table-scroll"><table><thead><tr>{kind === "branches" ? <><th>Branch</th><th>Code</th><th>Employees</th><th>Geofence</th><th>Status</th><th>Action</th></> : <><th>Code</th><th>Nama</th><th>Status</th><th>Action</th></>}</tr></thead><tbody>{items.slice((page-1)*10,page*10).map(item => <tr key={item.id}>{kind === "branches" ? <><td><strong>{item.name}</strong></td><td>{item.code}</td><td>{item.employeeCount ?? 0}</td><td>{item.locationConfigured ? <><div>{item.radiusM} m</div><small className="muted">{item.latitude}, {item.longitude}</small><div><small className="muted">{item.requireWifi ? `Wi-Fi: Wajib (${item.allowedIps?.length ?? 0} IP)` : "Wi-Fi: Bebas"}{item.requireDynamicQr ? " · QR Dinamis" : ""}{item.requireSelfie ? " · Selfie" : ""}</small></div></> : "Belum diatur"}</td></> : <><td>{item.code}</td><td><strong>{item.name}</strong></td></>}<td><StatusBadge active={item.status === "Active"} on="Aktif" off="Nonaktif" /></td><td><ActionButton variant="edit" onClick={() => { setEditing(item); setScheduleType(item.scheduleType ?? "monthly"); const matched = shiftTypes.find(s => s.start === item.fixedStart && s.end === item.fixedEnd); setFixedShiftId(matched?.id ?? shiftTypes[0]?.id ?? ""); setFixedDays(item.fixedDays ?? [1, 2, 3, 4, 5]); setRequireWifi(Boolean(item.requireWifi)); setAllowedIpsText((item.allowedIps ?? []).join(", ")); setRequireDynamicQr(Boolean(item.requireDynamicQr)); setRequireSelfie(Boolean(item.requireSelfie)); setOpen(true); }}>Edit</ActionButton>{kind === "branches" && item.locationConfigured && <button className="btn sm" type="button" onClick={() => void showBranchQR(item)}>Lihat QR</button>}
+    <section className="panel ps-table-card">{!items ? <div style={{ padding: 20 }}><LoadingState /></div> : items.length === 0 ? <div style={{ padding: 20 }}><EmptyState title={`Belum ada ${title.toLowerCase()}`}>Tambahkan data master baru.</EmptyState></div> : <div className="table-scroll"><table><thead><tr>{kind === "branches" ? <><th>Branch</th><th>Code</th><th>Employees</th><th>Geofence</th><th>Status</th><th>Action</th></> : <><th>Code</th><th>Nama</th><th>Status</th><th>Action</th></>}</tr></thead><tbody>{items.slice((page-1)*10,page*10).map(item => <tr key={item.id}>{kind === "branches" ? <><td><strong>{item.name}</strong></td><td>{item.code}</td><td>{item.employeeCount ?? 0}</td><td>{item.locationConfigured ? <><div>{item.radiusM} m</div><small className="muted">{item.latitude}, {item.longitude}</small><div><small className="muted">{item.requireWifi ? `Wi-Fi: Required (${item.allowedIps?.length ?? 0} IP)` : "Wi-Fi: Optional"}{item.requireDynamicQr ? " · Dynamic QR" : ""}{item.requireSelfie ? " · Selfie" : ""}</small></div></> : "Belum diatur"}</td></> : <><td>{item.code}</td><td><strong>{item.name}</strong></td></>}<td><StatusBadge active={item.status === "Active"} on="Aktif" off="Nonaktif" /></td><td><ActionButton variant="edit" onClick={() => { setEditing(item); setScheduleType(item.scheduleType ?? "monthly"); const matched = shiftTypes.find(s => s.start === item.fixedStart && s.end === item.fixedEnd); setFixedShiftId(matched?.id ?? shiftTypes[0]?.id ?? ""); setFixedDays(item.fixedDays ?? [1, 2, 3, 4, 5]); setRequireWifi(Boolean(item.requireWifi)); setAllowedIpsText((item.allowedIps ?? []).join(", ")); setRequireDynamicQr(Boolean(item.requireDynamicQr)); setRequireSelfie(Boolean(item.requireSelfie)); setOpen(true); }}>Edit</ActionButton>{kind === "branches" && item.locationConfigured && <button className="btn sm" type="button" onClick={() => void showBranchQR(item)}>Lihat QR</button>}
 {kind === "branches" && item.locationConfigured && <a className="btn sm" href={`/attendance/kiosk/${item.id}`} target="_blank" rel="noreferrer">QR Kiosk</a>}{kind === "branches" && <ActionButton variant={item.status === "Active" ? "deactivate" : "activate"} disabled={busy} onClick={() => void changeBranchStatus(item)}>{item.status === "Active" ? "Deactivate" : "Activate"}</ActionButton>}</td></tr>)}</tbody></table></div>}{items&&items.length>0&&<div className="ps-table-footer"><span>Menampilkan {items.slice((page-1)*10,page*10).length} dari {items.length} {title.toLowerCase()}</span><div className="admin-pagination" style={{ marginTop: 0 }}><button className="btn" disabled={page<=1} onClick={()=>setPage(page-1)}>Sebelumnya</button><span>Halaman {page} dari {Math.max(1,Math.ceil(items.length/10))}</span><button className="btn" disabled={page>=Math.ceil(items.length/10)} onClick={()=>setPage(page+1)}>Berikutnya</button></div></div>}</section>
     {open && <div className="admin-modal-backdrop"><section className="admin-modal branch-settings-modal" role="dialog" aria-modal="true"><div className="admin-modal-head"><div><p className="eyebrow">MASTER DATA</p><h2>{editing ? `Edit ${title}` : `Tambah ${title}`}</h2></div><button type="button" className="admin-icon-button" onClick={() => setOpen(false)}><AdminIcon name="close" /></button></div><form className="admin-user-form" onSubmit={submit}><label>Code<input name="code" required defaultValue={editing?.code ?? ""} disabled={Boolean(editing)} /></label><label>Nama<input name="name" required defaultValue={editing?.name ?? ""} /></label>{kind === "branches" && <><label>Latitude<input name="latitude" type="number" step="any" min="-90" max="90" required defaultValue={editing?.locationConfigured ? editing.latitude : ""} /></label><label>Longitude<input name="longitude" type="number" step="any" min="-180" max="180" required defaultValue={editing?.locationConfigured ? editing.longitude : ""} /></label><label>Radius (meter)<input name="radiusM" type="number" min="20" max="2000" required defaultValue={editing?.radiusM ?? 100} /></label>
 <div className="branch-fixed-card">
   <label className="branch-wifi-toggle">
     <div className="branch-fixed-head">
-      <strong>Wajib Wi-Fi Kantor (IP/CIDR)</strong>
-      <p>Batasi absensi hanya saat karyawan terhubung ke IP Wi-Fi cabang ini.</p>
+      <strong>Require Office Wi-Fi (IP/CIDR)</strong>
+      <p>Restrict clock-in/out to employees connected to this branch&apos;s Wi-Fi IP.</p>
     </div>
     <input type="checkbox" checked={requireWifi} onChange={e => setRequireWifi(e.target.checked)} />
   </label>
   {requireWifi && (
     <>
       <label className="branch-fixed-shift" style={{ maxWidth: "100%" }}>
-        <span>Daftar IP / CIDR Wi-Fi Kantor</span>
-        <input value={allowedIpsText} onChange={e => setAllowedIpsText(e.target.value)} placeholder="Contoh: 111.94.95.121 atau 180.244.120.0/24" required />
+        <span>Allowed Office Wi-Fi IP / CIDR</span>
+        <input value={allowedIpsText} onChange={e => setAllowedIpsText(e.target.value)} placeholder="e.g. 111.94.95.121 or 180.244.120.0/24" required />
       </label>
-      <p className="branch-fixed-note">Pisahkan dengan koma atau baris baru jika lebih dari satu IP atau subnet.</p>
+      <p className="branch-fixed-note">Separate multiple IPs or subnets with commas or new lines.</p>
     </>
   )}
 </div>
 <div className="branch-fixed-card">
   <label className="branch-wifi-toggle">
     <div className="branch-fixed-head">
-      <strong>Wajib QR Dinamis (Layar Kiosk)</strong>
-      <p>QR berubah tiap 30 detik di layar kantor agar tidak bisa difoto dari rumah.</p>
+      <strong>Require Dynamic QR (Kiosk Screen)</strong>
+      <p>QR rotates every 30 seconds on the office screen to prevent photo reuse.</p>
     </div>
     <input type="checkbox" checked={requireDynamicQr} onChange={e => setRequireDynamicQr(e.target.checked)} />
   </label>
   <label className="branch-wifi-toggle">
     <div className="branch-fixed-head">
-      <strong>Wajib Selfie Kamera Saat Absen</strong>
-      <p>Karyawan wajib mengambil foto selfie langsung dari kamera saat Clock In/Out.</p>
+      <strong>Require Live Camera Selfie</strong>
+      <p>Employees must take a live camera selfie when clocking in/out.</p>
     </div>
     <input type="checkbox" checked={requireSelfie} onChange={e => setRequireSelfie(e.target.checked)} />
   </label>

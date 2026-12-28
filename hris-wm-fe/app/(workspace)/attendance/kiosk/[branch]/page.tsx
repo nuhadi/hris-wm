@@ -53,9 +53,9 @@ export default function AttendanceKioskPage({ params }: { params: Promise<{ bran
       <section className="panel" style={{ padding: 28, display: "grid", gap: 16, justifyItems: "center" }}>
         <div>
           <p className="eyebrow" style={{ margin: 0 }}>ATTENDANCE QR KIOSK</p>
-          <h1 style={{ margin: "6px 0 4px" }}>{data?.branchName ?? "Memuat Cabang..."}</h1>
+          <h1 style={{ margin: "6px 0 4px" }}>{data?.branchName ?? "Loading Branch..."}</h1>
           <p className="muted" style={{ margin: 0 }}>
-            {data?.requireDynamicQr ? "Mode QR Dinamis aktif — berganti otomatis setiap 30 detik." : "Mode QR Dinamis (tampilan Kiosk)."}
+            {data?.requireDynamicQr ? "Dynamic QR active — refreshes automatically every 30 seconds." : "Dynamic QR mode (Kiosk display)."}
           </p>
         </div>
 
@@ -70,8 +70,8 @@ export default function AttendanceKioskPage({ params }: { params: Promise<{ bran
         {data && (
           <div style={{ width: "100%", maxWidth: 280 }}>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 6 }}>
-              <span className="muted">Refresh otomatis</span>
-              <strong>{secondsLeft} detik</strong>
+              <span className="muted">Auto-refresh</span>
+              <strong>{secondsLeft}s</strong>
             </div>
             <div style={{ height: 6, borderRadius: 999, background: "#e5ecf6", overflow: "hidden" }}>
               <div
@@ -87,8 +87,8 @@ export default function AttendanceKioskPage({ params }: { params: Promise<{ bran
         )}
 
         <div style={{ display: "flex", gap: 10 }}>
-          <button type="button" className="btn" onClick={() => void fetchQR()}>Refresh Sekarang</button>
-          <Link href="/attendance" className="btn">Kembali ke Attendance</Link>
+          <button type="button" className="btn" onClick={() => void fetchQR()}>Refresh Now</button>
+          <Link href="/attendance" className="btn">Back to Attendance</Link>
         </div>
       </section>
     </main>

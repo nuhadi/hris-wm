@@ -51,10 +51,6 @@ async function callBackend(path: string, method: string, token?: string, body?: 
   return fetch(target, { method, headers: extraHeaders || { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, body: body === undefined ? undefined : isBinary ? body : JSON.stringify(body), cache: "no-store", ...(path !== "notifications/stream" ? { signal: AbortSignal.timeout(10000) } : {}) });
 }
 
-function getClientIp(req: NextRequest) {
-  return req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-}
-
 async function handle(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const path = (await context.params).path.join("/");
   const search = new URL(req.url).search;
@@ -87,7 +83,7 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
         const length = Number(req.headers.get("content-length") || 0);
         if (length > 4096) return fail(413, "Payload terlalu besar.");
         payload = await req.json();
-        const clientIp = getClientIp(req);
+        const clientIp = req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
         if (clientIp) extraHeaders = { "Content-Type": "application/json", "X-Real-IP": clientIp };
       } else payload = { refreshToken: jar.get("hris_refresh")?.value || "" };
       const upstream = await callBackend(path, method, undefined, payload, "", extraHeaders);
@@ -119,17 +115,8 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
     if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) return fail(405, "Method tidak didukung.");
     const isMultipart = req.headers.get("content-type")?.includes("multipart/form-data");
     const payload = method === "GET" || method === "DELETE" ? undefined : isMultipart ? await req.arrayBuffer() : await req.json();
-    const clientIp = (path === "attendance/clock" || path === "attendance/clock/preview") ? getClientIp(req) : undefined;
-    const buildHeaders = (authToken: string): HeadersInit | undefined => {
-      if (!isMultipart && !clientIp) return undefined;
-      return {
-        Authorization: "Bearer " + authToken,
-        "Content-Type": isMultipart ? (req.headers.get("content-type") || "application/octet-stream") : "application/json",
-        ...(clientIp ? { "X-Real-IP": clientIp } : {}),
-      };
-    };
-    let upstream = await callBackend(path, method, token, payload, search, buildHeaders(token));
-    // upstream already called above using buildHeaders(token)
+    let requestHeaders: HeadersInit | undefined = isMultipart ? { Authorization: "Bearer " + token, "Content-Type": req.headers.get("content-type") || "application/octet-stream" } : undefined;
+    let upstream = await callBackend(path, method, token, payload, search, requestHeaders);
     if (upstream.status === 401) {
       rotated = await refreshSession() ?? undefined;
       if (!rotated) {
@@ -138,8 +125,8 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
         return response;
       }
       token = rotated.accessToken;
-      upstream = await callBackend(path, method, token, payload, search, buildHeaders(token));
-      // upstream refreshed above using buildHeaders(token)
+      requestHeaders = isMultipart ? { Authorization: "Bearer " + token, "Content-Type": req.headers.get("content-type") || "application/octet-stream" } : undefined;
+      upstream = await callBackend(path, method, token, payload, search, requestHeaders);
       if (upstream.status === 401) {
         const response = fail(401, "Sesi berakhir. Silakan login kembali.");
         clearTokens(response);

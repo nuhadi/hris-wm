@@ -55,7 +55,6 @@ func main() {
 		{"employee@example.test", "QA Active Employee", "employee", "Active", "employee-active-dev"},
 		{"inactive.employee@example.test", "QA Inactive Employee", "employee", "Inactive", "employee-inactive-dev"},
 		{"hr@example.test", "QA HR Reviewer", "hr_staff", "Active", "hr-staff-dev"},
-		{"ga@example.test", "QA GA Reviewer", "ga_staff", "Active", "ga-staff-dev"},
 		{"manager@example.test", "QA Line Manager", "line_manager", "Active", "line-manager-dev"},
 	}
 	for _, a := range accounts {

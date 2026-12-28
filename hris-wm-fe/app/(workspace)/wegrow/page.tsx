@@ -1,8 +1,10 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import ExcelJS from "exceljs";
 import { api, type User } from "@/lib/api";
 import { WeGrowStatusBadge } from "@/components/wegrow-status-badge";
+import { useIsMobile } from "@/lib/use-is-mobile";
 
 type Activity = {
   id: string;
@@ -35,6 +37,7 @@ type Submission = {
   potentialSeeds: number;
   awardedSeeds?: number;
   status: string;
+  activityDate?: string;
   submittedAt: string;
   activityDetails?: string;
   note?: string;
@@ -108,6 +111,27 @@ function formatIsoDate(iso?: string) {
   const [y, m, d] = iso.split("-").map(Number);
   if (!y || !m || !d) return iso;
   return `${d} ${MONTHS_ID[m - 1] ?? m} ${y}`;
+}
+
+function todayIsoWIB() {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function isoDateWIB(value?: string) {
+  if (!value) return todayIsoWIB();
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return todayIsoWIB();
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(parsed);
 }
 
 function periodStatusLabel(status?: string) {
@@ -190,6 +214,7 @@ export default function WeGrowPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [quantity, setQuantity] = useState("1");
+  const [submissionDate, setSubmissionDate] = useState(todayIsoWIB);
   const [details, setDetails] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [message, setMessage] = useState("");
@@ -201,7 +226,9 @@ export default function WeGrowPage() {
   const activePeriod = summary?.period ?? null;
   const canSubmitPeriod = activePeriod ? activePeriod.canSubmit : false;
   const eligibleActivities = activities.filter(isClaimable);
+  const isMobile = useIsMobile();
   const canHRWeGrow = Boolean(
+    user?.roles?.includes("superadmin") ||
     user?.permissions?.some((p) =>
       ["wegrow.read_verification_queue", "wegrow.verify", "wegrow.configure"].includes(p)
     )
@@ -249,7 +276,7 @@ export default function WeGrowPage() {
     }
   }, [period, fullRankings, canExportSeeds]);
 
-  const handleExportCsv = async () => {
+  const handleExport = async (format: "csv" | "xlsx") => {
     setExporting(true);
     setExportError("");
     try {
@@ -265,7 +292,7 @@ export default function WeGrowPage() {
         credentials: "same-origin",
       });
       if (!res.ok) {
-        let errMessage = "Gagal mengekspor CSV Seeds WeGrow.";
+        let errMessage = "Gagal mengekspor Seeds WeGrow.";
         try {
           const payload = (await res.json()) as { error?: { message?: string } };
           if (payload?.error?.message) {
@@ -279,26 +306,46 @@ export default function WeGrowPage() {
       const rowCount = Number(res.headers.get("X-Export-Rows") || "0");
       const disposition = res.headers.get("Content-Disposition") || "";
       const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
-      const filename = filenameMatch?.[1] || `wegrow_seeds_${period}.csv`;
+      const csvFilename = filenameMatch?.[1] || `wegrow_seeds_${period}.csv`;
 
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
+      let downloadBlob: Blob;
+      let downloadName = csvFilename;
+      if (format === "xlsx") {
+        const csvText = await res.text();
+        const rows = csvText
+          .replace(/^\uFEFF/, "")
+          .split(/\r?\n/)
+          .filter(line => line.trim().length > 0)
+          .map(line => line.split(",").map(cell => cell.replace(/^"|"$/g, "").replace(/""/g, '"')));
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet("WeGrow Seeds");
+        for (const row of rows) sheet.addRow(row);
+        if (rows.length > 0) sheet.getRow(1).font = { bold: true };
+        const buffer = await workbook.xlsx.writeBuffer();
+        downloadBlob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+        downloadName = csvFilename.replace(/\.csv$/i, ".xlsx");
+      } else {
+        downloadBlob = await res.blob();
+      }
+
+      const url = URL.createObjectURL(downloadBlob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = filename;
+      link.download = downloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
 
       setExportModalOpen(false);
+      const label = format === "xlsx" ? "Excel" : "CSV";
       setMessage(
         rowCount === 0
-          ? "Ekspor CSV selesai (0 baris data pada filter saat ini)."
-          : `Ekspor CSV WeGrow berhasil (${rowCount} baris).`
+          ? `Ekspor ${label} selesai (0 baris data pada filter saat ini).`
+          : `Ekspor ${label} WeGrow berhasil (${rowCount} baris).`
       );
     } catch (e) {
-      setExportError(e instanceof Error ? e.message : "Gagal mengekspor CSV Seeds WeGrow.");
+      setExportError(e instanceof Error ? e.message : "Gagal mengekspor Seeds WeGrow.");
     } finally {
       setExporting(false);
     }
@@ -390,6 +437,7 @@ export default function WeGrowPage() {
     setEditingSubmission(null);
     setRetainedEvidence([]);
     setQuantity("1");
+    setSubmissionDate(todayIsoWIB());
     setDetails("");
     setFiles([]);
     setSelected(activity);
@@ -418,6 +466,7 @@ export default function WeGrowPage() {
     setEditingSubmission(sub);
     setRetainedEvidence(Array.isArray(sub.evidence) ? sub.evidence : []);
     setQuantity(String(sub.quantity || 1));
+    setSubmissionDate(sub.activityDate || isoDateWIB(sub.submittedAt));
     setDetails(sub.activityDetails || "");
     setFiles([]);
     setSelected(matched);
@@ -436,6 +485,7 @@ export default function WeGrowPage() {
       setEditingSubmission(null);
       setRetainedEvidence([]);
       setQuantity("1");
+      setSubmissionDate(todayIsoWIB());
       setDetails("");
       setFiles([]);
       setSelected(first);
@@ -450,6 +500,15 @@ export default function WeGrowPage() {
         activePeriod?.message ||
         "Pengajuan tidak dapat dikirim karena periode aktif belum mulai atau sudah berakhir."
       );
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(submissionDate)) {
+      return "Tanggal pengajuan wajib dipilih.";
+    }
+    if (submissionDate > todayIsoWIB()) {
+      return "Tanggal pengajuan tidak boleh melebihi hari ini.";
+    }
+    if (activePeriod && (submissionDate < activePeriod.startDate || submissionDate > activePeriod.endDate)) {
+      return `Tanggal pengajuan harus berada dalam periode aktif (${formatIsoDate(activePeriod.startDate)} – ${formatIsoDate(activePeriod.endDate)}).`;
     }
     const total = files.reduce((n, f) => n + f.size, 0);
     if (!Number(quantity) || Number(quantity) <= 0 || !Number.isInteger(Number(quantity))) {
@@ -495,6 +554,7 @@ export default function WeGrowPage() {
       if (editingSubmission) {
         await api(`wegrow/submissions/${editingSubmission.id}/resubmit`, "POST", {
           quantity: Number(quantity),
+          activityDate: submissionDate,
           activityDetails: details.trim(),
           evidence: [...retainedEvidence, ...uploaded],
         });
@@ -503,6 +563,7 @@ export default function WeGrowPage() {
         await api("wegrow/submissions", "POST", {
           activityId: selected.id,
           quantity: Number(quantity),
+          activityDate: submissionDate,
           activityDetails: details.trim(),
           idempotencyKey: crypto.randomUUID(),
           evidence: uploaded,
@@ -576,7 +637,7 @@ export default function WeGrowPage() {
                   setExportModalOpen(true);
                 }}
               >
-                Export Seeds CSV
+                Export Seeds
               </button>
             )}
             <button
@@ -746,7 +807,7 @@ export default function WeGrowPage() {
         </div>
       )}
 
-      {canHRWeGrow && (
+      {canHRWeGrow && !isMobile && (
         <div className="wg-workspace-tabs" role="tablist" aria-label="WeGrow workspace">
           <Link href="/wegrow" role="tab" aria-selected="true" className="active">
             My WeGrow
@@ -978,7 +1039,7 @@ export default function WeGrowPage() {
               <table className="wg-responsive-table">
                 <thead>
                   <tr>
-                    <th>Submission Date</th>
+                    <th>Activity Date</th>
                     <th>Activity</th>
                     <th>Quantity</th>
                     <th>Estimated / Awarded Seeds</th>
@@ -1005,8 +1066,8 @@ export default function WeGrowPage() {
                         }
                       }}
                     >
-                      <td data-label="Submission Date">
-                        {new Date(s.submittedAt).toLocaleDateString("id-ID")}
+                      <td data-label="Activity Date">
+                        {new Date(`${s.activityDate || isoDateWIB(s.submittedAt)}T12:00:00+07:00`).toLocaleDateString("id-ID")}
                       </td>
                       <td data-label="Activity">{s.activity}</td>
                       <td data-label="Quantity">
@@ -1249,9 +1310,23 @@ export default function WeGrowPage() {
               </div>
               <div className="form-grid">
                 <div className="form-field">
-                  <label>Submission date</label>
-                  <input className="field" value="Otomatis saat dikirim" disabled />
-                  <small className="muted">Tanggal tidak bisa dipilih atau diubah</small>
+                  <label>
+                    Activity date <span className="required">*</span>
+                  </label>
+                  <input
+                    className="field"
+                    type="date"
+                    value={submissionDate}
+                    min={activePeriod?.startDate}
+                    max={
+                      activePeriod?.endDate && activePeriod.endDate < todayIsoWIB()
+                        ? activePeriod.endDate
+                        : todayIsoWIB()
+                    }
+                    onChange={(e) => setSubmissionDate(e.target.value)}
+                    required
+                  />
+                  <small className="muted">Pilih tanggal aktivitas atau pengajuan</small>
                 </div>
                 <div className="form-field">
                   <label>
@@ -1369,7 +1444,7 @@ export default function WeGrowPage() {
               <div>
                 <p className="eyebrow">KONFIRMASI SUBMISSION</p>
                 <h2>Confirm submission</h2>
-                <p>Tanggal pengajuan ditetapkan otomatis oleh server saat Anda mengirim.</p>
+                <p>Periksa kembali detail dan tanggal pengajuan sebelum Anda mengirim.</p>
               </div>
               <button className="close" onClick={() => setConfirmOpen(false)} aria-label="Tutup">
                 ×
@@ -1379,15 +1454,8 @@ export default function WeGrowPage() {
               <dl className="wegrow-detail">
                 <dt>Activity</dt>
                 <dd>{selected.name}</dd>
-                <dt>Submission date</dt>
-                <dd>
-                  {new Date().toLocaleDateString("id-ID", {
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric",
-                  })}{" "}
-                  (otomatis oleh server)
-                </dd>
+                <dt>Activity date</dt>
+                <dd>{formatIsoDate(submissionDate)}</dd>
                 <dt>Category</dt>
                 <dd>{selected.category}</dd>
                 <dt>Quantity</dt>
@@ -1437,8 +1505,8 @@ export default function WeGrowPage() {
             </div>
             <div className="modal-body">
               <dl className="wegrow-detail">
-                <dt>Tanggal</dt>
-                <dd>{new Date(detail.submittedAt).toLocaleDateString("id-ID")}</dd>
+                <dt>Activity date</dt>
+                <dd>{new Date(`${detail.activityDate || isoDateWIB(detail.submittedAt)}T12:00:00+07:00`).toLocaleDateString("id-ID")}</dd>
                 <dt>Jumlah</dt>
                 <dd>
                   {fmtSeeds(detail.quantity)} {detail.unit || "activity"}
@@ -1502,7 +1570,7 @@ export default function WeGrowPage() {
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="wg-hr-export-title">
             <div className="modal-head">
               <div>
-                <h3 id="wg-hr-export-title">Export Seeds CSV</h3>
+                <h3 id="wg-hr-export-title">Export Seeds</h3>
                 <p>Rekap program WeGrow (Approved Seeds only, tanpa nilai rupiah/payroll).</p>
               </div>
               <button
@@ -1557,11 +1625,19 @@ export default function WeGrowPage() {
               </button>
               <button
                 type="button"
-                className="btn primary"
-                onClick={() => void handleExportCsv()}
+                className="btn"
+                onClick={() => void handleExport("csv")}
                 disabled={exporting}
               >
                 {exporting ? "Mengekspor..." : "Unduh CSV"}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void handleExport("xlsx")}
+                disabled={exporting}
+              >
+                {exporting ? "Mengekspor..." : "Unduh Excel"}
               </button>
             </div>
           </div>

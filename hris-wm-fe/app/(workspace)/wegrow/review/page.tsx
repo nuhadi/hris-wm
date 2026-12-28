@@ -21,6 +21,7 @@ type Row = {
   quantity: number;
   potentialSeeds: number;
   status: string;
+  activityDate?: string;
   submittedAt: string;
   activityDetails?: string;
   note?: string;
@@ -52,6 +53,7 @@ type Activity = {
 type PeriodScheduleEntry = {
   id: string;
   startMonth: string;
+  startDate?: string;
   durationMonths: number;
   effectiveDate: string;
   status: "active" | "scheduled" | "not_started" | "past" | string;
@@ -112,14 +114,26 @@ function fmtLongDate(iso?: string) {
   return `${d} ${MONTHS_LONG[m - 1] ?? m} ${y}`;
 }
 
-function computePreviewRange(period: PeriodInfo, months: number) {
-  const baseIso = period.started ? period.nextStartDate : period.effectiveDate;
-  const [y, m] = baseIso.split("-").map(Number);
-  if (!y || !m || !months) return null;
-  const startIso = `${y}-${String(m).padStart(2, "0")}-01`;
-  const endDate = new Date(Date.UTC(y, m - 1 + months, 0));
+function isValidYmd(iso?: string) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function computePreviewRange(period: PeriodInfo, startDate: string, months: number) {
+  const baseIso = startDate || (period.started ? period.nextStartDate : period.effectiveDate);
+  if (!isValidYmd(baseIso) || !months) return null;
+  const [y, m, d] = baseIso.split("-").map(Number);
+  const tm = m - 1 + months;
+  const ty = y + Math.floor(tm / 12);
+  const tmo = ((tm % 12) + 12) % 12;
+  const maxD = new Date(Date.UTC(ty, tmo + 1, 0)).getUTCDate();
+  const endDate = new Date(Date.UTC(ty, tmo, Math.min(d, maxD)));
+  endDate.setUTCDate(endDate.getUTCDate() - 1);
   const endIso = endDate.toISOString().slice(0, 10);
-  return { startIso, endIso };
+  const overlaps = period.started && baseIso < period.nextStartDate;
+  return { startIso: baseIso, endIso, overlaps };
 }
 
 function scheduleStatusLabel(status: string) {
@@ -350,7 +364,7 @@ export default function WeGrowReview() {
                           <th>Aktivitas</th>
                           <th>Potensi Seeds</th>
                           <th>Status</th>
-                          <th>Tanggal</th>
+                          <th>Activity Date</th>
                           <th>Action</th>
                         </tr>
                       </thead>
@@ -375,8 +389,10 @@ export default function WeGrowReview() {
                             <td data-label="Status">
                               <WeGrowStatusBadge status={r.status} />
                             </td>
-                            <td data-label="Tanggal">
-                              {new Date(r.submittedAt).toLocaleDateString("id-ID")}
+                            <td data-label="Activity Date">
+                              {new Date(
+                                r.activityDate ? `${r.activityDate}T12:00:00+07:00` : r.submittedAt
+                              ).toLocaleDateString("id-ID")}
                             </td>
                             <td data-label="Action">
                               <button
@@ -568,8 +584,12 @@ function Detail({
               <strong>{detail.activity}</strong>
             </div>
             <div className="split">
-              <span>Submission date</span>
-              <strong>{new Date(detail.submittedAt).toLocaleDateString("id-ID")}</strong>
+              <span>Activity date</span>
+              <strong>
+                {new Date(
+                  detail.activityDate ? `${detail.activityDate}T12:00:00+07:00` : detail.submittedAt
+                ).toLocaleDateString("id-ID")}
+              </strong>
             </div>
             <div className="split">
               <span>Quantity</span>
@@ -681,6 +701,7 @@ function Detail({
 
 function PeriodRulesPanel() {
   const [period, setPeriod] = useState<PeriodInfo | null>(null);
+  const [startDate, setStartDate] = useState<string>("");
   const [months, setMonths] = useState<number>(3);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -690,6 +711,7 @@ function PeriodRulesPanel() {
     try {
       const p = await api<PeriodInfo>("wegrow/period");
       setPeriod(p);
+      setStartDate(p.pendingChange?.effectiveDate ?? (p.started ? p.nextStartDate : p.effectiveDate));
       setMonths(p.pendingChange?.durationMonths ?? p.durationMonths);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Konfigurasi periode belum dapat dimuat.");
@@ -700,14 +722,32 @@ function PeriodRulesPanel() {
     void loadPeriod();
   }, [loadPeriod]);
 
+  const currentTargetStart =
+    period?.pendingChange?.effectiveDate ??
+    (period?.started ? period.nextStartDate : period?.effectiveDate) ??
+    "";
   const currentTargetDuration = period?.pendingChange?.durationMonths ?? period?.durationMonths ?? 3;
-  const preview = period ? computePreviewRange(period, months) : null;
+  const preview = period ? computePreviewRange(period, startDate, months) : null;
 
   const requestSave = () => {
     setMessage("");
     if (!period) return;
-    if (months === currentTargetDuration) {
-      setMessage("Tidak ada perubahan konfigurasi durasi.");
+    if (!isValidYmd(startDate)) {
+      setMessage("Pilih tanggal mulai yang valid.");
+      return;
+    }
+    if (period.started && startDate < period.nextStartDate) {
+      setMessage(
+        `Tanggal mulai tidak boleh overlap dengan periode aktif (minimal ${fmtShortDate(period.nextStartDate)}).`
+      );
+      return;
+    }
+    if (
+      period.pendingChange &&
+      startDate === currentTargetStart &&
+      months === currentTargetDuration
+    ) {
+      setMessage("Tidak ada perubahan konfigurasi periode.");
       return;
     }
     setConfirmOpen(true);
@@ -717,13 +757,20 @@ function PeriodRulesPanel() {
     if (!period || saving) return;
     setSaving(true);
     try {
-      const updated = await api<PeriodInfo>("wegrow/period", "PUT", { durationMonths: months });
+      const updated = await api<PeriodInfo>("wegrow/period", "PUT", {
+        startDate,
+        durationMonths: months,
+      });
       setPeriod(updated);
+      setStartDate(
+        updated.pendingChange?.effectiveDate ??
+          (updated.started ? updated.nextStartDate : updated.effectiveDate)
+      );
       setMonths(updated.pendingChange?.durationMonths ?? updated.durationMonths);
       setConfirmOpen(false);
       setMessage(
         updated.started
-          ? "Perubahan durasi berhasil dijadwalkan untuk periode berikutnya."
+          ? "Perubahan periode berhasil dijadwalkan untuk periode berikutnya."
           : "Pengaturan periode awal berhasil disimpan."
       );
     } catch (e) {
@@ -816,6 +863,16 @@ function PeriodRulesPanel() {
           </div>
           <div className="wg71-period-form">
             <label>
+              Tanggal mulai
+              <input
+                type="date"
+                className="field"
+                value={startDate}
+                min={period.started ? period.nextStartDate : undefined}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+            </label>
+            <label>
               Durasi periode (bulan)
               <select
                 className="field"
@@ -837,15 +894,24 @@ function PeriodRulesPanel() {
 
         {preview && (
           <div className="wg70-period-preview" aria-live="polite">
-            <b>
-              Jika disimpan, konfigurasi {months} bulan berlaku mulai{" "}
-              {fmtLongDate(preview.startIso)}.
-            </b>
-            <div>
-              Periode pertama dengan aturan ini: {fmtLongDate(preview.startIso)} –{" "}
-              {fmtLongDate(preview.endIso)}. Cutoff otomatis{" "}
-              <strong>{fmtLongDate(preview.endIso)} pukul 23:59:59 WIB</strong>.
-            </div>
+            {preview.overlaps ? (
+              <b style={{ color: "#b42318" }}>
+                Tanggal mulai overlap dengan periode aktif. Pilih minimal{" "}
+                {fmtLongDate(period.nextStartDate)}.
+              </b>
+            ) : (
+              <>
+                <b>
+                  Jika disimpan, konfigurasi {months} bulan berlaku mulai{" "}
+                  {fmtLongDate(preview.startIso)}.
+                </b>
+                <div>
+                  Periode pertama dengan aturan ini: {fmtLongDate(preview.startIso)} –{" "}
+                  {fmtLongDate(preview.endIso)}. Cutoff otomatis{" "}
+                  <strong>{fmtLongDate(preview.endIso)} pukul 23:59:59 WIB</strong>.
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -1217,12 +1283,6 @@ function RulesTab() {
             + Add Activity
           </button>
         </div>
-        <p className="notice wg-booklet-note">
-          <strong>Catatan konfirmasi HR:</strong> Weight Management memiliki perbedaan pada booklet
-          (<strong>15 Seeds</strong> vs <strong>10 Seeds</strong>) — pastikan rate produksi telah
-          dikonfirmasi HR. Aktivitas <strong>Daily Drill</strong> tetap menggunakan manual evidence
-          fallback selama integrasi sumber data belum aktif.
-        </p>
         <div className="table-scroll">
           <table>
             <thead>

@@ -47,3 +47,21 @@ func TestExpiredAndMalformedTokensRejected(t *testing.T) {
 		t.Fatal("malformed token accepted")
 	}
 }
+
+func TestNoExpTokenAcceptedIndefinitely(t *testing.T) {
+	s := New(&sql.DB{}, "unit-test-secret-that-is-long-enough-32")
+	issued := time.Now().Add(-3650 * 24 * time.Hour)
+	s.Now = func() time.Time { return issued }
+	raw, _, err := s.token("user-1", "session-1", "access", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = time.Now
+	claims, err := s.parse(raw, "access")
+	if err != nil {
+		t.Fatalf("no-exp token rejected: %v", err)
+	}
+	if claims.ExpiresAt != nil {
+		t.Fatalf("expected nil ExpiresAt, got %v", claims.ExpiresAt)
+	}
+}

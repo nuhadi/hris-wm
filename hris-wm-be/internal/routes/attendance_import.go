@@ -85,10 +85,11 @@ func attendanceImportShifts(c *gin.Context, a *auth.Service) {
 			fail(c, 409, "Status periode tidak valid.")
 			return
 		}
+		effExprImport := effectiveBranchExpr("d", "day.work_date")
 		eligibleRows, queryErr := tx.QueryContext(c, `SELECT u.id,to_char(day.work_date,'YYYY-MM-DD')
 			FROM employee_directory d JOIN users u ON u.id=d.linked_user_id
-			CROSS JOIN LATERAL generate_series(GREATEST($2::date,$3::date,d.join_date), ($2::date + INTERVAL '1 month - 1 day')::date, INTERVAL '1 day') AS day(work_date)
-			WHERE d.branch_id=$1 AND u.status='Active' AND NOT u.system_managed AND d.employment_status='Active' AND d.deleted_at IS NULL`, branchID, monthStart, attendanceToday())
+			CROSS JOIN LATERAL generate_series(GREATEST($2::date,$3::date,d.join_date), LEAST(($2::date + INTERVAL '1 month - 1 day')::date, COALESCE(d.resignation_date - INTERVAL '1 day', ($2::date + INTERVAL '1 month - 1 day')::date))::date, INTERVAL '1 day') AS day(work_date)
+			WHERE `+effExprImport+`=$1 AND u.status='Active' AND NOT u.system_managed AND d.employment_status='Active' AND d.deleted_at IS NULL`, branchID, monthStart, attendanceToday())
 		if queryErr != nil {
 			writeError(c, queryErr)
 			return
@@ -118,7 +119,8 @@ func attendanceImportShifts(c *gin.Context, a *auth.Service) {
 		if branchID == "" {
 			branchID = e.BranchID
 		}
-		err = tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM users u JOIN employee_directory d ON d.linked_user_id=u.id WHERE u.id=$1 AND u.status='Active' AND NOT u.system_managed AND d.employment_status='Active' AND d.deleted_at IS NULL AND d.branch_id=$2 AND (d.join_date IS NULL OR d.join_date <= $3::date))`, e.EmployeeID, branchID, e.WorkDate).Scan(&active)
+		effExprRow := effectiveBranchExpr("d", "$3")
+		err = tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM users u JOIN employee_directory d ON d.linked_user_id=u.id WHERE u.id=$1 AND u.status='Active' AND NOT u.system_managed AND d.employment_status='Active' AND d.deleted_at IS NULL AND `+effExprRow+`=$2 AND (d.join_date IS NULL OR d.join_date <= $3::date) AND (d.resignation_date IS NULL OR d.resignation_date > $3::date))`, e.EmployeeID, branchID, e.WorkDate).Scan(&active)
 		if err == sql.ErrNoRows || !active {
 			fail(c, 400, "Ada karyawan yang tidak aktif atau tidak ditemukan.")
 			return
@@ -132,7 +134,7 @@ func attendanceImportShifts(c *gin.Context, a *auth.Service) {
 			start = e.Start
 			end = e.End
 		}
-		result, execErr := tx.ExecContext(c, `INSERT INTO attendance_shifts(id,employee_id,work_date,branch_id,start_time,end_time,is_off,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(employee_id,work_date) DO UPDATE SET start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_by=EXCLUDED.updated_by,updated_at=now(),version=attendance_shifts.version+1 WHERE attendance_shifts.version=$9 AND attendance_shifts.branch_id=EXCLUDED.branch_id AND attendance_shifts.source<>'fixed'`, ksuid.New().String(), e.EmployeeID, e.WorkDate, branchID, start, end, e.Off, actor.ID, e.Version)
+		result, execErr := tx.ExecContext(c, `INSERT INTO attendance_shifts(id,employee_id,work_date,branch_id,start_time,end_time,is_off,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(employee_id,work_date) DO UPDATE SET branch_id=EXCLUDED.branch_id,source='manual',start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_by=EXCLUDED.updated_by,updated_at=now(),version=attendance_shifts.version+1 WHERE NOT EXISTS (SELECT 1 FROM attendance_events ev WHERE ev.employee_id=attendance_shifts.employee_id AND ev.work_date=attendance_shifts.work_date) AND ((attendance_shifts.version=$9 AND attendance_shifts.branch_id=EXCLUDED.branch_id AND attendance_shifts.source<>'fixed') OR attendance_shifts.branch_id<>EXCLUDED.branch_id)`, ksuid.New().String(), e.EmployeeID, e.WorkDate, branchID, start, end, e.Off, actor.ID, e.Version)
 		if execErr != nil {
 			writeError(c, execErr)
 			return

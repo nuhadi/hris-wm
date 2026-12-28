@@ -97,7 +97,7 @@ func New(a *auth.Service, origins []string) *gin.Engine {
 		}
 		ok(c, gin.H{"ready": true})
 	})
-	r.POST("/v1/auth/login", func(c *gin.Context) {
+	r.POST("/v1/auth/login", limitLogin(a.DB), func(c *gin.Context) {
 		var p struct {
 			Email    string `json:"email"`
 			Password string `json:"password"`
@@ -145,13 +145,12 @@ func New(a *auth.Service, origins []string) *gin.Engine {
 	secured.POST("/auth/change-password", func(c *gin.Context) {
 		u, _ := current(c)
 		var p struct {
-			CurrentPassword string `json:"currentPassword"`
-			NewPassword     string `json:"newPassword"`
+			NewPassword string `json:"newPassword"`
 		}
 		if !bind(c, &p) {
 			return
 		}
-		if err := a.CompleteFirstLogin(c, u.ID, p.CurrentPassword, p.NewPassword); err != nil {
+		if err := a.CompleteFirstLogin(c, u.ID, p.NewPassword); err != nil {
 			writeError(c, err)
 			return
 		}
@@ -425,6 +424,7 @@ type manpowerRequest struct {
 	Division                string     `json:"division"`
 	Position                string     `json:"position"`
 	BranchID                *string    `json:"branchId"`
+	BranchName              string     `json:"branchName"`
 	Headcount               int        `json:"headcount"`
 	JobType                 string     `json:"jobType"`
 	Urgency                 string     `json:"urgency"`
@@ -443,7 +443,7 @@ type manpowerRequest struct {
 
 func scanManpower(c *gin.Context, a *auth.Service, id string) (manpowerRequest, error) {
 	var m manpowerRequest
-	err := a.DB.QueryRowContext(c, `SELECT m.id,m.request_number,m.owner_id,m.hiring_manager_id,u.name,m.google_meet_email,m.division,m.position,m.branch_id,m.headcount,m.job_type,m.urgency,m.reason,m.required_qualification,m.additional_qualification,m.responsibility,m.approval_status,m.recruitment_status,m.recruitment_stage,m.close_reason,m.version,m.submitted_at,m.updated_at FROM manpower_requests m JOIN users u ON u.id=m.hiring_manager_id WHERE m.id=$1`, id).Scan(&m.ID, &m.RequestNumber, &m.OwnerID, &m.HiringManagerID, &m.HiringManagerName, &m.GoogleMeetEmail, &m.Division, &m.Position, &m.BranchID, &m.Headcount, &m.JobType, &m.Urgency, &m.Reason, &m.RequiredQualification, &m.AdditionalQualification, &m.Responsibility, &m.ApprovalStatus, &m.RecruitmentStatus, &m.RecruitmentStage, &m.CloseReason, &m.Version, &m.SubmittedAt, &m.UpdatedAt)
+	err := a.DB.QueryRowContext(c, `SELECT m.id,m.request_number,m.owner_id,m.hiring_manager_id,u.name,m.google_meet_email,m.division,m.position,m.branch_id,COALESCE(b.name,''),m.headcount,m.job_type,m.urgency,m.reason,m.required_qualification,m.additional_qualification,m.responsibility,m.approval_status,m.recruitment_status,m.recruitment_stage,m.close_reason,m.version,m.submitted_at,m.updated_at FROM manpower_requests m JOIN users u ON u.id=m.hiring_manager_id LEFT JOIN branches b ON b.id=m.branch_id WHERE m.id=$1`, id).Scan(&m.ID, &m.RequestNumber, &m.OwnerID, &m.HiringManagerID, &m.HiringManagerName, &m.GoogleMeetEmail, &m.Division, &m.Position, &m.BranchID, &m.BranchName, &m.Headcount, &m.JobType, &m.Urgency, &m.Reason, &m.RequiredQualification, &m.AdditionalQualification, &m.Responsibility, &m.ApprovalStatus, &m.RecruitmentStatus, &m.RecruitmentStage, &m.CloseReason, &m.Version, &m.SubmittedAt, &m.UpdatedAt)
 	return m, err
 }
 func manpowerAllowed(a *auth.Service, u auth.User, m manpowerRequest, perm string) bool {
@@ -507,6 +507,7 @@ func listManpower(c *gin.Context, a *auth.Service) {
 	urgency := strings.TrimSpace(c.Query("urgency"))
 	stage := strings.TrimSpace(c.Query("stage"))
 	status := strings.TrimSpace(c.Query("status"))
+	branchId := strings.TrimSpace(c.Query("branchId"))
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	if page < 1 {
 		page = 1
@@ -576,6 +577,34 @@ func listManpower(c *gin.Context, a *auth.Service) {
 	sort.Ints(years)
 	sort.Ints(months)
 	sort.Strings(stages)
+	type manpowerBranchOption struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	branches := []manpowerBranchOption{}
+	branchRows, branchErr := a.DB.QueryContext(c, `SELECT DISTINCT b.id, b.name FROM manpower_requests JOIN branches b ON b.id=manpower_requests.branch_id `+where+` ORDER BY b.name ASC`, args...)
+	if branchErr != nil {
+		writeError(c, branchErr)
+		return
+	}
+	for branchRows.Next() {
+		var item manpowerBranchOption
+		if err := branchRows.Scan(&item.ID, &item.Name); err != nil {
+			branchRows.Close()
+			writeError(c, err)
+			return
+		}
+		branches = append(branches, item)
+	}
+	if err := branchRows.Err(); err != nil {
+		branchRows.Close()
+		writeError(c, err)
+		return
+	}
+	branchRows.Close()
+	if branchId != "" {
+		add("branch_id=", branchId)
+	}
 	if year != "" {
 		add("EXTRACT(YEAR FROM submitted_at)::int=", year)
 	}
@@ -622,15 +651,18 @@ func listManpower(c *gin.Context, a *auth.Service) {
 		}
 	}
 	var counts struct {
-		Open   int `json:"open"`
-		Hold   int `json:"hold"`
-		Closed int `json:"closed"`
+		NotReviewed int `json:"notReviewed"`
+		OnProgress  int `json:"onProgress"`
+		Success     int `json:"success"`
+		Rejected    int `json:"rejected"`
+		Hold        int `json:"hold"`
+		Closed      int `json:"closed"`
 	}
-	if err := a.DB.QueryRowContext(c, `SELECT count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='On Progress Hiring'),count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='On Hold'),count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='Closed') FROM manpower_requests `+where, args...).Scan(&counts.Open, &counts.Hold, &counts.Closed); err != nil {
+	if err := a.DB.QueryRowContext(c, `SELECT count(*) FILTER(WHERE approval_status='Not Reviewed Yet'),count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='On Progress Hiring'),count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='Success'),count(*) FILTER(WHERE approval_status='Rejected' OR (approval_status='On Progress Hiring' AND recruitment_status='Rejected')),count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='On Hold'),count(*) FILTER(WHERE approval_status='On Progress Hiring' AND recruitment_status='Closed') FROM manpower_requests `+where, args...).Scan(&counts.NotReviewed, &counts.OnProgress, &counts.Success, &counts.Rejected, &counts.Hold, &counts.Closed); err != nil {
 		writeError(c, err)
 		return
 	}
-	ok(c, gin.H{"items": items, "counts": gin.H{"total": total, "open": counts.Open, "hold": counts.Hold, "closed": counts.Closed}, "filterOptions": gin.H{"years": years, "months": months, "stages": stages}, "pagination": gin.H{"page": page, "limit": limit, "totalItems": total, "totalPages": (total + limit - 1) / limit}})
+	ok(c, gin.H{"items": items, "counts": gin.H{"total": total, "open": counts.OnProgress, "hold": counts.Hold, "closed": counts.Closed, "notReviewed": counts.NotReviewed, "onProgress": counts.OnProgress, "success": counts.Success, "rejected": counts.Rejected}, "filterOptions": gin.H{"years": years, "months": months, "stages": stages, "branches": branches}, "pagination": gin.H{"page": page, "limit": limit, "totalItems": total, "totalPages": (total + limit - 1) / limit}})
 }
 func getManpower(c *gin.Context, a *auth.Service, id string) {
 	u, _ := current(c)
@@ -1124,10 +1156,21 @@ func manpowerRecruitment(c *gin.Context, a *auth.Service, id string) {
 		writeError(c, err)
 		return
 	}
+	notifyStatus := to
+	if p.Action == "continue" {
+		notifyStatus = "Resumed"
+	}
+	if m.OwnerID != "" && notifyStatus != "" {
+		if _, err = tx.ExecContext(c, `INSERT INTO notifications(id,user_id,notification_type,title,body,target_path) VALUES($1,$2,'manpower_update','Status manpower request diperbarui',$3,$4)`, ksuid.New().String(), m.OwnerID, notificationBody("Manpower Request", m.RequestNumber+" untuk posisi "+m.Position, notifyStatus, u.Name, p.Reason), "/manpower/"+m.ID); err != nil {
+			writeError(c, err)
+			return
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		writeError(c, err)
 		return
 	}
+	broadcastNotification()
 	m, _ = scanManpower(c, a, id)
 	ok(c, m)
 }
@@ -1679,7 +1722,7 @@ func listBranches(c *gin.Context, a *auth.Service) {
 		args = append(args, status)
 		where += " AND b.status=$2"
 	}
-	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.code,b.name,b.status,(SELECT count(*) FROM employee_directory d WHERE d.branch_id=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL),b.description,b.schedule_type,COALESCE(to_char(b.fixed_start,'HH24:MI'),''),COALESCE(to_char(b.fixed_end,'HH24:MI'),''),b.fixed_days,l.latitude,l.longitude,l.radius_m FROM branches b LEFT JOIN attendance_locations l ON l.branch_id=b.id `+where+` ORDER BY b.name`, args...)
+	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.code,b.name,b.status,(SELECT count(*) FROM employee_directory d WHERE d.branch_id=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL),b.description,b.schedule_type,COALESCE(to_char(b.fixed_start,'HH24:MI'),''),COALESCE(to_char(b.fixed_end,'HH24:MI'),''),b.fixed_days,l.latitude,l.longitude,l.radius_m,COALESCE(l.require_wifi,false),COALESCE(l.allowed_ips,'{}') FROM branches b LEFT JOIN attendance_locations l ON l.branch_id=b.id `+where+` ORDER BY b.name`, args...)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -1693,8 +1736,10 @@ func listBranches(c *gin.Context, a *auth.Service) {
 		var days []int64
 		var latitude, longitude sql.NullFloat64
 		var radius sql.NullInt64
-		if rows.Scan(&id, &code, &name, &status, &employeeCount, &description, &scheduleType, &fixedStart, &fixedEnd, pq.Array(&days), &latitude, &longitude, &radius) == nil {
-			items = append(items, gin.H{"id": id, "code": code, "name": name, "status": status, "employeeCount": employeeCount, "description": description, "scheduleType": scheduleType, "fixedStart": fixedStart, "fixedEnd": fixedEnd, "fixedDays": days, "latitude": latitude.Float64, "longitude": longitude.Float64, "radiusM": radius.Int64, "locationConfigured": latitude.Valid})
+		var requireWifi bool
+		var allowedIPs []string
+		if rows.Scan(&id, &code, &name, &status, &employeeCount, &description, &scheduleType, &fixedStart, &fixedEnd, pq.Array(&days), &latitude, &longitude, &radius, &requireWifi, pq.Array(&allowedIPs)) == nil {
+			items = append(items, gin.H{"id": id, "code": code, "name": name, "status": status, "employeeCount": employeeCount, "description": description, "scheduleType": scheduleType, "fixedStart": fixedStart, "fixedEnd": fixedEnd, "fixedDays": days, "latitude": latitude.Float64, "longitude": longitude.Float64, "radiusM": radius.Int64, "locationConfigured": latitude.Valid, "requireWifi": requireWifi, "allowedIps": allowedIPs})
 		}
 	}
 	ok(c, items)
@@ -1900,6 +1945,10 @@ func auditActionLabel(action string) string {
 		return "Mengajukan koreksi"
 	case "attendance.correction_decided":
 		return "Memutuskan koreksi"
+	case "wegrow.submitted":
+		return "Mengajukan aktivitas"
+	case "wegrow.resubmitted":
+		return "Mengirim ulang aktivitas"
 	case "wegrow.approved":
 		return "Menyetujui aktivitas"
 	case "wegrow.rejected":
@@ -1941,14 +1990,13 @@ func setRolePermissions(c *gin.Context, a *auth.Service, id string) {
 	if !bind(c, &p) {
 		return
 	}
-	var system bool
-	var roleName string
-	if err := a.DB.QueryRowContext(c, `SELECT is_system_default,name FROM roles WHERE id=$1`, id).Scan(&system, &roleName); err != nil {
+	var roleKey, roleName string
+	if err := a.DB.QueryRowContext(c, `SELECT role_key,name FROM roles WHERE id=$1`, id).Scan(&roleKey, &roleName); err != nil {
 		fail(c, 404, "Role tidak ditemukan.")
 		return
 	}
-	if system {
-		fail(c, 409, "Permission System Default role tidak dapat diubah.")
+	if roleKey == "superadmin" {
+		fail(c, 409, "Permission Superadmin tidak dapat diubah.")
 		return
 	}
 	old := []string{}
@@ -2514,7 +2562,7 @@ func wegrowSubmissions(c *gin.Context, a *auth.Service) {
 			where += fmt.Sprintf(" AND s.submitted_at >= $%d AND s.submitted_at < $%d", len(args)-1, len(args))
 		}
 	}
-	rows, err := a.DB.QueryContext(c, `SELECT s.id,s.activity_id,u.name,a.name,a.unit,s.quantity,s.rate_snapshot,s.potential_seeds,COALESCE(c.approved_seeds,0),s.period_key,s.status,s.evidence,s.activity_details,s.note,s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id JOIN users u ON u.id=s.owner_id LEFT JOIN wegrow_seed_credits c ON c.submission_id=s.id WHERE `+where+` ORDER BY `+orderBy, args...)
+	rows, err := a.DB.QueryContext(c, `SELECT s.id,s.activity_id,u.name,a.name,a.unit,s.quantity,s.rate_snapshot,s.potential_seeds,COALESCE(c.approved_seeds,0),s.period_key,s.status,s.evidence,s.activity_details,s.note,to_char(s.activity_date,'YYYY-MM-DD'),s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id JOIN users u ON u.id=s.owner_id LEFT JOIN wegrow_seed_credits c ON c.submission_id=s.id WHERE `+where+` ORDER BY `+orderBy, args...)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -2522,15 +2570,15 @@ func wegrowSubmissions(c *gin.Context, a *auth.Service) {
 	defer rows.Close()
 	items := []gin.H{}
 	for rows.Next() {
-		var id, activityID, ownerName, name, unit, period, status string
+		var id, activityID, ownerName, name, unit, period, status, activityDate string
 		var q, rate, potential, awarded float64
 		var evidence []byte
 		var details, note string
 		var submitted, updated time.Time
-		if rows.Scan(&id, &activityID, &ownerName, &name, &unit, &q, &rate, &potential, &awarded, &period, &status, &evidence, &details, &note, &submitted, &updated) == nil {
+		if rows.Scan(&id, &activityID, &ownerName, &name, &unit, &q, &rate, &potential, &awarded, &period, &status, &evidence, &details, &note, &activityDate, &submitted, &updated) == nil {
 			var evidenceValue any
 			_ = json.Unmarshal(evidence, &evidenceValue)
-			items = append(items, gin.H{"id": id, "activityId": activityID, "ownerName": ownerName, "activity": name, "unit": unit, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "awardedSeeds": awarded, "period": period, "status": status, "evidence": evidenceValue, "activityDetails": details, "note": note, "submittedAt": submitted, "updatedAt": updated})
+			items = append(items, gin.H{"id": id, "activityId": activityID, "ownerName": ownerName, "activity": name, "unit": unit, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "awardedSeeds": awarded, "period": period, "status": status, "evidence": evidenceValue, "activityDetails": details, "note": note, "activityDate": activityDate, "submittedAt": submitted, "updatedAt": updated})
 		}
 	}
 	resp := gin.H{"items": items, "reviewer": review}
@@ -2556,6 +2604,25 @@ func wegrowSubmissions(c *gin.Context, a *auth.Service) {
 	}
 	ok(c, resp)
 }
+func resolveWegrowSubmissionDate(raw string, now time.Time, period wegrowPeriodInfo) (time.Time, int, string) {
+	parsedDate, ok := parseWegrowDate(raw)
+	if !ok {
+		return time.Time{}, 400, "Format tanggal pengajuan tidak valid (gunakan YYYY-MM-DD)."
+	}
+	nowWIB := now.In(wegrowWIB)
+	todayWIB := time.Date(nowWIB.Year(), nowWIB.Month(), nowWIB.Day(), 0, 0, 0, 0, wegrowWIB)
+	if parsedDate.After(todayWIB) {
+		return time.Time{}, 400, "Tanggal pengajuan tidak boleh melebihi hari ini."
+	}
+	if startDate, okStart := parseWegrowDate(period.StartDate); okStart && parsedDate.Before(startDate) {
+		return time.Time{}, 422, "Tanggal pengajuan harus berada dalam periode aktif."
+	}
+	if endDate, okEnd := parseWegrowDate(period.EndDate); okEnd && parsedDate.After(endDate) {
+		return time.Time{}, 422, "Tanggal pengajuan harus berada dalam periode aktif."
+	}
+	return time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), nowWIB.Hour(), nowWIB.Minute(), nowWIB.Second(), nowWIB.Nanosecond(), wegrowWIB), 0, ""
+}
+
 func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 	u, _ := current(c)
 	if !a.Can(u, "programs.wegrow.read") {
@@ -2565,6 +2632,8 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 	var p struct {
 		ActivityID      string           `json:"activityId"`
 		Quantity        float64          `json:"quantity"`
+		ActivityDate    string           `json:"activityDate"`
+		SubmissionDate  string           `json:"submissionDate"`
 		ActivityDetails string           `json:"activityDetails"`
 		Evidence        []map[string]any `json:"evidence"`
 		IdempotencyKey  string           `json:"idempotencyKey"`
@@ -2598,6 +2667,19 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 		fail(c, 422, period.Message)
 		return
 	}
+	activityDate := now.In(wegrowWIB).Format("2006-01-02")
+	rawDate := strings.TrimSpace(p.ActivityDate)
+	if rawDate == "" {
+		rawDate = strings.TrimSpace(p.SubmissionDate)
+	}
+	if rawDate != "" {
+		resolved, statusCode, errMsg := resolveWegrowSubmissionDate(rawDate, now, period)
+		if statusCode != 0 {
+			fail(c, statusCode, errMsg)
+			return
+		}
+		activityDate = resolved.Format("2006-01-02")
+	}
 	id := ksuid.New().String()
 	potential := math.Round(p.Quantity*rate*100) / 100
 	evidence, _ := json.Marshal(p.Evidence)
@@ -2617,7 +2699,7 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
-	_, err = tx.ExecContext(c, `INSERT INTO wegrow_submissions(id,activity_id,rule_version_id,owner_id,quantity,rate_snapshot,potential_seeds,period_key,status,evidence,activity_details,idempotency_key,submitted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'Pending verification',$9,$10,$11,$12,$12)`, id, p.ActivityID, ruleID, u.ID, p.Quantity, rate, potential, period.Key, evidence, strings.TrimSpace(p.ActivityDetails), p.IdempotencyKey, now)
+	_, err = tx.ExecContext(c, `INSERT INTO wegrow_submissions(id,activity_id,rule_version_id,owner_id,quantity,rate_snapshot,potential_seeds,period_key,status,evidence,activity_details,idempotency_key,activity_date,submitted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'Pending verification',$9,$10,$11,$12::date,$13,$13)`, id, p.ActivityID, ruleID, u.ID, p.Quantity, rate, potential, period.Key, evidence, strings.TrimSpace(p.ActivityDetails), p.IdempotencyKey, activityDate, now)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -2632,6 +2714,12 @@ func wegrowCreateSubmission(c *gin.Context, a *auth.Service) {
 		return
 	}
 	_, err = tx.ExecContext(c, `INSERT INTO wegrow_events(id,submission_id,actor_id,action,to_status) VALUES($1,$2,$3,'submitted','Pending verification')`, ksuid.New().String(), id, u.ID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	_, err = tx.ExecContext(c, `INSERT INTO audit_events(id,actor_id,action,module,target_type,target_id,summary) VALUES($1,$2,'wegrow.submitted','wegrow','wegrow_submission',$3,$4)`,
+		ksuid.New().String(), u.ID, id, fmt.Sprintf("%s mengajukan aktivitas WeGrow %q.", u.Name, activity))
 	if err != nil {
 		writeError(c, err)
 		return
@@ -2700,11 +2788,11 @@ func wegrowUploadEvidence(c *gin.Context, a *auth.Service) {
 func wegrowSubmission(c *gin.Context, a *auth.Service, id string) {
 	u, _ := current(c)
 	var owner, activityID string
-	var activity, unit, desc, details, status, note, period string
+	var activity, unit, desc, details, status, note, period, activityDate string
 	var q, rate, potential float64
 	var evidence []byte
 	var submitted, updated time.Time
-	err := a.DB.QueryRowContext(c, `SELECT s.owner_id,s.activity_id,a.name,a.unit,a.description,s.activity_details,s.quantity,s.rate_snapshot,s.potential_seeds,s.status,s.evidence,s.note,s.period_key,s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id WHERE s.id=$1`, id).Scan(&owner, &activityID, &activity, &unit, &desc, &details, &q, &rate, &potential, &status, &evidence, &note, &period, &submitted, &updated)
+	err := a.DB.QueryRowContext(c, `SELECT s.owner_id,s.activity_id,a.name,a.unit,a.description,s.activity_details,s.quantity,s.rate_snapshot,s.potential_seeds,s.status,s.evidence,s.note,s.period_key,to_char(s.activity_date,'YYYY-MM-DD'),s.submitted_at,s.updated_at FROM wegrow_submissions s JOIN wegrow_activities a ON a.id=s.activity_id WHERE s.id=$1`, id).Scan(&owner, &activityID, &activity, &unit, &desc, &details, &q, &rate, &potential, &status, &evidence, &note, &period, &activityDate, &submitted, &updated)
 	if err == sql.ErrNoRows {
 		fail(c, 404, "Submission tidak ditemukan.")
 		return
@@ -2719,7 +2807,7 @@ func wegrowSubmission(c *gin.Context, a *auth.Service, id string) {
 	}
 	var ev any
 	_ = json.Unmarshal(evidence, &ev)
-	ok(c, gin.H{"id": id, "activityId": activityID, "activity": activity, "unit": unit, "description": desc, "activityDetails": details, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "status": status, "evidence": ev, "note": note, "period": period, "submittedAt": submitted, "updatedAt": updated})
+	ok(c, gin.H{"id": id, "activityId": activityID, "activity": activity, "unit": unit, "description": desc, "activityDetails": details, "quantity": q, "rateSnapshot": rate, "potentialSeeds": potential, "status": status, "evidence": ev, "note": note, "period": period, "activityDate": activityDate, "submittedAt": submitted, "updatedAt": updated})
 }
 
 func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
@@ -2730,6 +2818,8 @@ func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
 	}
 	var p struct {
 		Quantity        float64          `json:"quantity"`
+		ActivityDate    string           `json:"activityDate"`
+		SubmissionDate  string           `json:"submissionDate"`
 		ActivityDetails string           `json:"activityDetails"`
 		Evidence        []map[string]any `json:"evidence"`
 	}
@@ -2750,6 +2840,20 @@ func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
 	if !period.CanSubmit {
 		fail(c, 422, period.Message)
 		return
+	}
+	var customActivityDate *string
+	rawDate := strings.TrimSpace(p.ActivityDate)
+	if rawDate == "" {
+		rawDate = strings.TrimSpace(p.SubmissionDate)
+	}
+	if rawDate != "" {
+		resolved, statusCode, errMsg := resolveWegrowSubmissionDate(rawDate, now, period)
+		if statusCode != 0 {
+			fail(c, statusCode, errMsg)
+			return
+		}
+		formatted := resolved.Format("2006-01-02")
+		customActivityDate = &formatted
 	}
 	evidence, _ := json.Marshal(p.Evidence)
 	tx, err := a.DB.BeginTx(c, nil)
@@ -2777,10 +2881,18 @@ func wegrowResubmitSubmission(c *gin.Context, a *auth.Service, id string) {
 		return
 	}
 	potential := math.Round(p.Quantity*rateSnapshot*100) / 100
-	if _, err = tx.ExecContext(c, `UPDATE wegrow_submissions SET quantity=$2,potential_seeds=$3,activity_details=$4,evidence=$5::jsonb,status=$6,note='',version=version+1,updated_at=$7 WHERE id=$1`,
-		id, p.Quantity, potential, details, string(evidence), wegrowStatusPending, now); err != nil {
-		writeError(c, err)
-		return
+	if customActivityDate != nil {
+		if _, err = tx.ExecContext(c, `UPDATE wegrow_submissions SET quantity=$2,potential_seeds=$3,activity_details=$4,evidence=$5::jsonb,status=$6,note='',version=version+1,activity_date=$7::date,updated_at=$8 WHERE id=$1`,
+			id, p.Quantity, potential, details, string(evidence), wegrowStatusPending, *customActivityDate, now); err != nil {
+			writeError(c, err)
+			return
+		}
+	} else {
+		if _, err = tx.ExecContext(c, `UPDATE wegrow_submissions SET quantity=$2,potential_seeds=$3,activity_details=$4,evidence=$5::jsonb,status=$6,note='',version=version+1,updated_at=$7 WHERE id=$1`,
+			id, p.Quantity, potential, details, string(evidence), wegrowStatusPending, now); err != nil {
+			writeError(c, err)
+			return
+		}
 	}
 	if _, err = tx.ExecContext(c, `INSERT INTO wegrow_events(id,submission_id,actor_id,action,from_status,to_status,note) VALUES($1,$2,$3,'resubmitted',$4,$5,$6)`,
 		ksuid.New().String(), id, u.ID, wegrowStatusNeedRevision, wegrowStatusPending, "Revisi dikirim ulang oleh karyawan."); err != nil {

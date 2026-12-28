@@ -1,244 +1,396 @@
 "use client";
+
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AdminIcon } from "@/components/admin-ui";
-import { navigationForUser } from "@/components/workspace";
+import { AttendanceClockOverlay, useAttendanceClockFlow } from "@/components/attendance-clock-flow";
 import { api, type User } from "@/lib/api";
-const quickAccessOrder: Record<string, string[]> = {
-  employee: ["/directory", "/attendance", "/wegrow"],
-  superadmin: ["/admin/users", "/directory", "/manpower", "/wegrow"],
-  hr_staff: ["/directory", "/attendance", "/manpower", "/wegrow"],
-  ga_staff: ["/directory", "/attendance", "/wegrow"],
-  line_manager: ["/directory", "/attendance", "/manpower", "/wegrow"],
+import { useIsMobile } from "@/lib/use-is-mobile";
+
+type AttendanceMeHome = {
+  shifts: { workDate: string; branchName: string; start: string; end: string; off: boolean; radiusM?: number }[];
+  events: { id: string; workDate: string; type: "IN" | "OUT"; at: string }[];
 };
-type Service = { key: string; label: string };
-type Board = {
-  rank: number;
-  name: string;
-  approvedSeeds: number;
-  userId: string;
-};
-type WeGrowPeriod = {
-  key: string;
-  startDate: string;
-  endDate: string;
-  cutoffDay: number;
-  cutoffTime: string;
-  status: string;
-  canSubmit: boolean;
-  message: string;
-};
+
+const dayNowWIB = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+const dayYesterdayWIB = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date(Date.now() - 86400000));
+const monthNowWIB = () => dayNowWIB().slice(0, 7);
+const timeNowWIB = () =>
+  new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
+const formatTimeWIB = (iso: string) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+const formatDateLabelWIB = (day: string) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${day}T12:00:00+07:00`));
+
 type HomeData = {
-  services: Service[] | null;
   weGrow: {
     available: boolean;
     activeSeeds?: number;
-    totalSeeds?: number;
-    approvedSeeds?: number;
-    pendingSubmissions?: number;
-    revisionSubmissions?: number;
-    pendingSeeds?: number;
-    period?: WeGrowPeriod;
     message: string;
   } | null;
 };
-const HOME_MONTHS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-function formatPeriodDate(iso?: string) {
-  if (!iso) return "—";
-  const [y, m, d] = iso.split("-").map(Number);
-  if (!y || !m || !d) return iso;
-  return `${d} ${HOME_MONTHS_ID[m - 1] ?? m} ${y}`;
-}
-const details: Record<
-  string,
-  { icon: "pages" | "catalog" | "settings" | "articles"; description: string }
-> = {
-  manpower: {
-    icon: "pages",
-    description: "Lihat informasi dan alur permintaan tenaga kerja.",
-  },
-  loan: { icon: "catalog", description: "Akses informasi pinjaman karyawan." },
-  ga: { icon: "settings", description: "Lihat layanan General Affairs." },
-  idp: { icon: "articles", description: "Rencanakan pengembangan diri Anda." },
-  legal: { icon: "pages", description: "Akses informasi layanan legal." },
+
+type DirectoryCountResponse = {
+  summary?: { active?: number; total?: number };
+  pagination?: { totalItems?: number };
+  items?: { id: string }[];
 };
-const roleShortcuts: Record<string, { key: string; label: string; href: string; icon: "pages" | "catalog" | "settings" | "articles"; description: string; permission: string }[]> = {
-  superadmin: [
-    { key: "directory", label: "Employee Directory", href: "/directory", icon: "catalog", description: "Cari dan kelola data karyawan.", permission: "directory.employees.read" },
-    { key: "attendance", label: "Attendance", href: "/attendance", icon: "settings", description: "Lihat kehadiran dan jadwal kerja.", permission: "attendance.read_own" },
-    { key: "users", label: "User Management", href: "/admin/users", icon: "articles", description: "Kelola akun dan akses pengguna.", permission: "user.manage" },
-    { key: "master-data", label: "Master Data", href: "/admin/master-data", icon: "catalog", description: "Kelola data cabang perusahaan.", permission: "branch.manage" },
-    { key: "audit", label: "Audit Trail", href: "/admin/audit", icon: "pages", description: "Tinjau aktivitas sistem.", permission: "audit.read" },
-  ],
-  hr_staff: [
-    { key: "directory", label: "Employee Directory", href: "/directory", icon: "catalog", description: "Cari informasi karyawan.", permission: "directory.employees.read" },
-    { key: "manpower", label: "Manpower Request", href: "/manpower", icon: "pages", description: "Tinjau permintaan tenaga kerja.", permission: "manpower.read_queue" },
-    { key: "attendance", label: "Attendance", href: "/attendance", icon: "settings", description: "Pantau kehadiran karyawan.", permission: "attendance.review" },
-    { key: "shifts", label: "Shift Configuration", href: "/admin/shift-configuration", icon: "catalog", description: "Atur jadwal dan shift kerja.", permission: "system.shifts.view" },
-    { key: "wegrow", label: "WeGrow", href: "/wegrow", icon: "articles", description: "Lihat program pengembangan.", permission: "programs.wegrow.read" },
-  ],
-  ga_staff: [
-    { key: "ga", label: "General Affairs Request", href: "/ga", icon: "settings", description: "Kelola permintaan General Affairs.", permission: "ga.read_queue" },
-    { key: "directory", label: "Employee Directory", href: "/directory", icon: "catalog", description: "Cari informasi karyawan.", permission: "directory.employees.read" },
-    { key: "attendance", label: "Attendance", href: "/attendance", icon: "pages", description: "Lihat kehadiran Anda.", permission: "attendance.read_own" },
-    { key: "wegrow", label: "WeGrow", href: "/wegrow", icon: "articles", description: "Ikuti program pengembangan.", permission: "programs.wegrow.read" },
-    { key: "profile", label: "Profil saya", href: "/profile", icon: "pages", description: "Perbarui informasi profil.", permission: "profile.read_self" },
-  ],
-  line_manager: [
-    { key: "manpower", label: "Manpower Request", href: "/manpower", icon: "pages", description: "Ajukan atau tinjau kebutuhan tim.", permission: "manpower.read_own" },
-    { key: "my-requests", label: "Permintaan saya", href: "/my-requests", icon: "catalog", description: "Pantau status permintaan Anda.", permission: "profile.read_self" },
-    { key: "directory", label: "Employee Directory", href: "/directory", icon: "settings", description: "Cari informasi karyawan.", permission: "directory.employees.read" },
-    { key: "attendance", label: "Attendance", href: "/attendance", icon: "articles", description: "Lihat kehadiran Anda.", permission: "attendance.read_own" },
-    { key: "wegrow", label: "WeGrow", href: "/wegrow", icon: "catalog", description: "Ikuti program pengembangan.", permission: "programs.wegrow.read" },
-  ],
-  employee: [
-    { key: "my-requests", label: "Permintaan saya", href: "/my-requests", icon: "catalog", description: "Pantau status permintaan Anda.", permission: "profile.read_self" },
-    { key: "attendance", label: "Attendance", href: "/attendance", icon: "settings", description: "Lihat kehadiran dan jadwal kerja.", permission: "attendance.read_own" },
-    { key: "wegrow", label: "WeGrow", href: "/wegrow", icon: "articles", description: "Ikuti program pengembangan.", permission: "programs.wegrow.read" },
-    { key: "profile", label: "Profil saya", href: "/profile", icon: "pages", description: "Lihat dan perbarui profil Anda.", permission: "profile.read_self" },
-    { key: "referrals", label: "Referral saya", href: "/my-referrals", icon: "catalog", description: "Kelola referral kandidat Anda.", permission: "referral.read_own" },
-  ],
-};
-export default function HomePage() {
-  const [data, setData] = useState<HomeData | null>(null),
-    [user, setUser] = useState<User | null>(null),
-    [board, setBoard] = useState<Board[]>([]),
-    [rank, setRank] = useState(0),
-    [error, setError] = useState("");
-  const load = () => {
-    setError("");
-    Promise.all([
-      api<HomeData>("home"),
-      api<{ items: Board[]; myRank: number }>("wegrow/leaderboard?period=active"),
-      api<User>("auth/session"),
-    ])
-      .then(([h, b, u]) => {
-        setData(h);
-        setBoard(b.items);
-        setRank(b.myRank);
-        setUser(u);
-      })
-      .catch((e) => setError((e as Error).message));
+
+type ManpowerListResponse = {
+  items?: { id: string; approvalStatus?: string; recruitmentStatus?: string }[];
+  counts?: {
+    total?: number;
+    open?: number;
+    hold?: number;
+    closed?: number;
+    notReviewed?: number;
+    onProgress?: number;
   };
-  const primaryRole = user?.roles.includes("superadmin") ? "superadmin"
-    : user?.roles.includes("hr_staff") ? "hr_staff"
-    : user?.roles.includes("ga_staff") ? "ga_staff"
-    : user?.roles.includes("line_manager") ? "line_manager"
-    : "employee";
-  const navigation = user ? navigationForUser(user) : [];
-  const shortcuts = user ? (quickAccessOrder[primaryRole] ?? quickAccessOrder.employee).flatMap((href) => {
-    const item = navigation.find((entry) => entry.href === href);
-    return item ? [item] : [];
-  }).map((item) => ({
-    key: item.href,
-    label: item.label,
-    href: item.href,
-    icon: item.icon,
-    description: item.description,
-  })) : [];
+};
+
+export default function HomePage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [activeEmployees, setActiveEmployees] = useState<number | null>(null);
+  const [manpowerPending, setManpowerPending] = useState<number | null>(null);
+  const [manpowerOngoing, setManpowerOngoing] = useState<number | null>(null);
+  const [activeSeeds, setActiveSeeds] = useState<number | null>(null);
+  const [attendanceMe, setAttendanceMe] = useState<AttendanceMeHome | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const isMobile = useIsMobile();
+
+  const load = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [sessionUser, homeData] = await Promise.all([
+        api<User>("auth/session"),
+        api<HomeData>("home"),
+      ]);
+      setUser(sessionUser);
+      setActiveSeeds(homeData?.weGrow?.activeSeeds ?? 0);
+
+      const perms = new Set(sessionUser.permissions ?? []);
+      const canDirectory = perms.has("directory.employees.read");
+      const manpowerView = perms.has("manpower.review")
+        ? "all"
+        : perms.has("manpower.read_queue")
+          ? "review"
+          : (sessionUser.roles ?? []).includes("line_manager") &&
+              perms.has("manpower.read_own") &&
+              perms.has("manpower.create")
+            ? "own"
+            : null;
+
+      const canSelfAttendance = !(sessionUser.roles ?? []).includes("superadmin") && perms.has("attendance.read_own");
+
+      const [dirRes, mpRes, attRes] = await Promise.all([
+        canDirectory
+          ? api<DirectoryCountResponse>("directory/employees?status=Active&page=1").catch(() => null)
+          : Promise.resolve(null),
+        manpowerView
+          ? api<ManpowerListResponse>(`manpower/requests?view=${manpowerView}&limit=100`).catch(() => null)
+          : Promise.resolve(null),
+        canSelfAttendance
+          ? api<AttendanceMeHome>(`attendance/me?month=${monthNowWIB()}`).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setAttendanceMe(attRes);
+
+      if (dirRes) {
+        setActiveEmployees(
+          typeof dirRes.summary?.active === "number"
+            ? dirRes.summary.active
+            : typeof dirRes.pagination?.totalItems === "number"
+              ? dirRes.pagination.totalItems
+              : (dirRes.items?.length ?? 0),
+        );
+      } else {
+        setActiveEmployees(null);
+      }
+
+      if (mpRes) {
+        const items = mpRes.items ?? [];
+        setManpowerPending(
+          typeof mpRes.counts?.notReviewed === "number"
+            ? mpRes.counts.notReviewed
+            : items.filter((r) => r.approvalStatus === "Not Reviewed Yet").length,
+        );
+        setManpowerOngoing(
+          typeof mpRes.counts?.open === "number" && typeof mpRes.counts?.hold === "number"
+            ? (mpRes.counts.onProgress ?? mpRes.counts.open) + mpRes.counts.hold
+            : items.filter(
+                (r) =>
+                  r.approvalStatus === "On Progress Hiring" &&
+                  (r.recruitmentStatus === "On Progress Hiring" || r.recruitmentStatus === "On Hold"),
+              ).length,
+        );
+      } else {
+        setManpowerPending(null);
+        setManpowerOngoing(null);
+      }
+    } catch (e) {
+      setError((e as Error).message || "Gagal memuat data beranda.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    load();
+    void load();
   }, []);
+
+  const clock = useAttendanceClockFlow(load);
+
+  const perms = new Set(user?.permissions ?? []);
+  const canDirectory = perms.has("directory.employees.read");
+  const canManpower =
+    (perms.has("manpower.read_own") ||
+      perms.has("manpower.read_queue") ||
+      perms.has("manpower.review")) &&
+    (!isMobile || (user?.roles ?? []).includes("line_manager"));
+  const canSelfAttendance = !!user && !(user.roles ?? []).includes("superadmin") && perms.has("attendance.read_own");
+  const today = dayNowWIB();
+  const yesterday = dayYesterdayWIB();
+  const todayShift = attendanceMe?.shifts.find((s) => s.workDate === today);
+  const yesterdayShift = attendanceMe?.shifts.find((s) => s.workDate === yesterday);
+  const todayEvents = attendanceMe?.events.filter((e) => e.workDate === today) ?? [];
+  const yesterdayEvents = attendanceMe?.events.filter((e) => e.workDate === yesterday) ?? [];
+  const todayIn = todayEvents.find((e) => e.type === "IN");
+  const todayOut = todayEvents.find((e) => e.type === "OUT");
+  const isOvernightOpen =
+    !!yesterdayShift &&
+    !yesterdayShift.off &&
+    yesterdayShift.end < yesterdayShift.start &&
+    yesterdayEvents.some((e) => e.type === "IN") &&
+    !yesterdayEvents.some((e) => e.type === "OUT") &&
+    (!todayShift || todayShift.off || timeNowWIB() < todayShift.start);
+  const canClock = !loading && (isOvernightOpen || (!todayOut && !!todayShift && !todayShift.off));
+  const nextClockLabel = isOvernightOpen
+    ? "Clock Out"
+    : todayIn && todayOut
+      ? "Attendance Completed"
+      : todayIn
+        ? "Clock Out"
+        : "Clock In";
+  const canWeGrow = perms.has("programs.wegrow.read");
+  const canAdmin =
+    perms.has("branch.manage") ||
+    perms.has("user.manage") ||
+    perms.has("system.shifts.view") ||
+    perms.has("audit.read");
+
+  const adminHref = perms.has("user.manage")
+    ? "/admin/users"
+    : perms.has("branch.manage")
+      ? "/admin/master-data"
+      : perms.has("system.shifts.view")
+        ? "/admin/shift-configuration"
+        : "/admin/audit";
+
+  const tiles = [
+    canDirectory
+      ? {
+          key: "directory",
+          name: "Employee Directory",
+          desc: "Direktori dan master data karyawan, profil, organization chart, serta impor data.",
+          href: "/directory",
+          icon: "users" as const,
+        }
+      : null,
+    canManpower
+      ? {
+          key: "manpower",
+          name: "Manpower Request",
+          desc: "Ajukan dan kelola kebutuhan tenaga kerja melalui status intake HR tanpa Candidate Pipeline.",
+          href: "/manpower",
+          icon: "pages" as const,
+        }
+      : null,
+    canWeGrow
+      ? {
+          key: "wegrow",
+          name: "WeGrow",
+          desc: "Aktivitas karyawan, Seeds, dan leaderboard. HR dapat mengakses verification & rules.",
+          href: "/wegrow",
+          icon: "sprout" as const,
+        }
+      : null,
+    canAdmin
+      ? {
+          key: "admin",
+          name: "System Administrator",
+          desc: "Branch Management, User Management (Users, Roles, RBAC), dan Audit Trail.",
+          href: adminHref,
+          icon: "settings" as const,
+        }
+      : null,
+  ].filter((item): item is NonNullable<typeof item> => item !== null);
+
   return (
-    <div className="cms-home stack">
-      <div className="admin-dashboard-intro">
+    <section className="v58-home">
+      <div className="v58-home-hero">
         <div>
-          <h1>Your workspace.</h1>
-          <p className="muted">
-            Access services, track requests, and find employee information in
-            one place.
+          <span className="v58-home-kicker">WM CENTER · PEOPLE SPACE</span>
+          <h1>People Space</h1>
+          <p>
+            Ruang kerja dengan fokus pada master karyawan, kebutuhan Manpower, dan
+            WeGrow. System Administrator tersedia sesuai permission.
           </p>
         </div>
-        <Link className="btn primary" href="/profile">
-          View profile <AdminIcon name="arrow" />
-        </Link>
+        <span className="v58-home-chip">CORE MODULES · MVP</span>
       </div>
-      <div className="admin-dashboard-layout home-dashboard-layout">
-        <section className="panel home-services-panel">
-          <div className="home-section-heading">
-            <div>
-              <h2>Quick Access</h2>
-              <p className="muted">Open the menu items you use most often.</p>
-            </div>
-          </div>
-          {error ? (
-            <div className="cms-home-message" role="alert">
-              <strong>Unable to load data</strong>
-              <p>{error}</p>
-              <button className="btn" onClick={load}>
-                Try again
-              </button>
-            </div>
-          ) : !data ? (
-            <div className="admin-loading-state">
-              <span>Loading services…</span>
-              <div className="admin-skeleton" />
-              <div className="admin-skeleton" />
-            </div>
-          ) : shortcuts.length ? (
-            <div className="admin-dashboard-links home-service-grid">
-              {shortcuts.map((s) => (
-                <Link key={s.key} href={s.href}>
-                  <AdminIcon name={s.icon} />
-                  <div>
-                    <h3>{s.label}</h3>
-                    <p className="muted">
-                      {s.description}
-                    </p>
-                  </div>
-                  <AdminIcon name="arrow" />
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <div className="cms-home-message">
-              <strong>No menus available for this account</strong>
-              <p>Menus will appear when access is granted.</p>
-            </div>
-          )}
-        </section>
-        <div className="home-dashboard-bottom">
-          <section className="panel home-wegrow-summary">
-            <div className="home-section-heading">
+
+      {isMobile && canSelfAttendance && (
+        <div className="a77-home-shortcut">
+          <section className="a77-clock-card" aria-label="Today's Attendance">
+            <div className="a77-card-head">
               <div>
-                <h2>WeGrow Summary</h2>
-                {data?.weGrow?.period && (
-                  <p className="muted">
-                    Periode {formatPeriodDate(data.weGrow.period.startDate)} – {formatPeriodDate(data.weGrow.period.endDate)} ({data.weGrow.period.cutoffTime} WIB)
-                  </p>
-                )}
+                <h2>Today&apos;s Attendance</h2>
+                <small>{formatDateLabelWIB(today)} · WIB</small>
               </div>
-              <Link className="home-view-all" href="/wegrow">
-                Explore <AdminIcon name="arrow" />
+              <Link className="a77-history-link" href="/attendance">
+                History →
               </Link>
             </div>
-            <div className="wegrow-summary-grid">
-              <div className="approved-seeds-card"><div><small>Active Seeds (Current Period)</small>
-                <strong>{data?.weGrow?.activeSeeds ?? "—"}</strong>
-                <span>{data?.weGrow?.period?.canSubmit === false ? "Periode berakhir" : "Periode berjalan"}</span></div>
+            <div className="a77-times">
+              <div>
+                <small>Clock In</small>
+                <strong>{todayIn ? formatTimeWIB(todayIn.at) : "--:--"}</strong>
+                <small className={todayIn ? "a77-green" : ""}>
+                  {todayIn ? "Recorded" : "Not recorded"}
+                </small>
               </div>
-              <div className="approved-seeds-card"><div><small>Total Seeds (All-Time)</small>
-                <strong>{data?.weGrow?.totalSeeds ?? data?.weGrow?.approvedSeeds ?? "—"}</strong>
-                <span>Tidak di-reset saat ganti periode</span></div>
-              </div>
-              <div className="approved-seeds-card"><div><small>Pending Submissions</small>
-                <strong>{data?.weGrow?.pendingSubmissions ?? "—"}</strong>
-                <span>{data?.weGrow ? `${data.weGrow.pendingSeeds ?? 0} potensi Seeds` : "Menunggu verifikasi"}</span></div>
-              </div>
-              <div className="approved-seeds-card"><div><small>Your Rank</small>
-                <strong>{rank || "—"}</strong><span>on the leaderboard</span></div>
+              <div>
+                <small>Clock Out</small>
+                <strong>{todayOut ? formatTimeWIB(todayOut.at) : "--:--"}</strong>
+                <small className={todayOut ? "a77-green" : ""}>
+                  {todayOut ? "Recorded" : "Not recorded"}
+                </small>
               </div>
             </div>
-          </section>
-          <section className="panel home-leaderboard-panel">
-            <div className="home-section-heading"><div><h2>Leaderboard</h2><p className="muted">Top employees in the WeGrow program.</p></div><Link className="home-view-all" href="/wegrow">View all <AdminIcon name="arrow" /></Link></div>
-            <div className="home-leaderboard-table"><div className="home-leaderboard-row home-leaderboard-header"><b>#</b><b>Employee</b><b>Approved Seeds</b></div>
-              {board.slice(0, 5).map((x) => <Link href="/wegrow" className="home-leaderboard-row" key={x.userId}><b className={x.rank <= 3 ? `home-rank-medal medal-${x.rank}` : "home-rank-number"}>{x.rank}</b><span className="home-leaderboard-person"><i>{x.name.split(/\s+/).slice(0,2).map((part) => part[0]).join("").toUpperCase()}</i>{x.name}</span><strong>{x.approvedSeeds}</strong></Link>)}
-              {data && !board.length && <p className="muted">No Seeds have been approved yet.</p>}
+            <div className="a77-branch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 0 1 16 0Z" />
+                <circle cx="12" cy="10" r="2.5" />
+              </svg>
+              <div>
+                <small>Assigned Branch</small>
+                <b>{todayShift?.branchName || "Belum ada jadwal cabang"}</b>
+                <small>
+                  {todayShift?.off
+                    ? "Shift hari ini: OFF"
+                    : todayShift?.radiusM
+                      ? `Attendance radius: ${todayShift.radiusM} m`
+                      : "Jadwal / geofence mengikuti branch"}
+                </small>
+              </div>
             </div>
+            {canClock ? (
+              <button
+                type="button"
+                className="btn primary a77-main-btn"
+                disabled={clock.busy}
+                onClick={() => void clock.startScan(isOvernightOpen || todayIn ? "OUT" : "IN")}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 12h18" />
+                </svg>
+                <span>{clock.busy ? "Memproses…" : nextClockLabel}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn primary a77-main-btn"
+                disabled
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {!isOvernightOpen && todayIn && todayOut ? <path d="m5 12 4 4L19 6" /> : <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 12h18" />}
+                </svg>
+                <span>{nextClockLabel}</span>
+              </button>
+            )}
+            {!(!isOvernightOpen && todayIn && todayOut) && (
+              <p className="a77-hint">
+                {!isOvernightOpen && todayShift?.off
+                  ? "Hari ini jadwal shift Anda OFF. Presensi tidak diperlukan."
+                  : !isOvernightOpen && !loading && !todayShift
+                    ? "Belum ada jadwal shift hari ini."
+                    : "Scan QR branch untuk mencatat presensi. Lokasi diverifikasi otomatis."}
+              </p>
+            )}
           </section>
         </div>
+      )}
+
+      <div className="v58-home-overview">
+        {canDirectory && (
+          <div className="v58-mini-stat">
+            <span>Karyawan aktif</span>
+            <strong>{activeEmployees ?? "—"}</strong>
+            <span>Employee Directory</span>
+          </div>
+        )}
+        {canManpower && (
+          <>
+            <div className="v58-mini-stat">
+              <span>Manpower menunggu HR</span>
+              <strong>{manpowerPending ?? "—"}</strong>
+              <span>Not Reviewed Yet</span>
+            </div>
+            <div className="v58-mini-stat">
+              <span>Manpower berjalan / Hold</span>
+              <strong>{manpowerOngoing ?? "—"}</strong>
+              <span>On Progress &amp; On Hold</span>
+            </div>
+          </>
+        )}
+        <div className="v58-mini-stat">
+          <span>My Active Seeds</span>
+          <strong>{activeSeeds ?? "—"}</strong>
+          <span>WeGrow</span>
+        </div>
       </div>
-    </div>
+
+      <h2 className="v92-quick-title">Quick Access</h2>
+
+      {error ? (
+        <div className="panel cms-home-message" role="alert">
+          <strong>Unable to load data</strong>
+          <p>{error}</p>
+          <button type="button" className="btn" onClick={() => void load()} style={{ marginTop: 12 }}>
+            Try again
+          </button>
+        </div>
+      ) : loading ? (
+        <div className="panel admin-loading-state">
+          <span>Memuat workspace…</span>
+          <div className="admin-skeleton" />
+          <div className="admin-skeleton" />
+        </div>
+      ) : tiles.length ? (
+        <div className="v58-home-grid">
+          {tiles.map((tile) => (
+            <Link key={tile.key} href={tile.href} className="v58-service">
+              <div className="v58-tile-icon">
+                <AdminIcon name={tile.icon} />
+              </div>
+              <div>
+                <h3>{tile.name}</h3>
+                <p>{tile.desc}</p>
+                <b>Buka modul →</b>
+              </div>
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <div className="panel cms-home-message">
+          <strong>No menus available for this account</strong>
+          <p>Menus will appear when access is granted.</p>
+        </div>
+      )}
+      <AttendanceClockOverlay flow={clock} doneLabel="Back to Home" />
+    </section>
   );
 }

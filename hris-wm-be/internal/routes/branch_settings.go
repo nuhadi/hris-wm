@@ -6,18 +6,67 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"math"
+	"net"
 	"strings"
+
+	"github.com/lib/pq"
 )
 
 type branchSettings struct {
-	Latitude     *float64 `json:"latitude"`
-	Longitude    *float64 `json:"longitude"`
-	RadiusM      *int     `json:"radiusM"`
-	ScheduleType *string  `json:"scheduleType"`
-	FixedStart   *string  `json:"fixedStart"`
-	FixedEnd     *string  `json:"fixedEnd"`
-	FixedDays    *[]int   `json:"fixedDays"`
-	Description  *string  `json:"description"`
+	Latitude     *float64  `json:"latitude"`
+	Longitude    *float64  `json:"longitude"`
+	RadiusM      *int      `json:"radiusM"`
+	RequireWifi  *bool     `json:"requireWifi"`
+	AllowedIPs   *[]string `json:"allowedIps"`
+	ScheduleType *string   `json:"scheduleType"`
+	FixedStart   *string   `json:"fixedStart"`
+	FixedEnd     *string   `json:"fixedEnd"`
+	FixedDays    *[]int    `json:"fixedDays"`
+	Description  *string   `json:"description"`
+}
+
+func normalizeAllowedIPs(raw []string) ([]string, string) {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, entry := range raw {
+		val := strings.TrimSpace(entry)
+		if val == "" {
+			continue
+		}
+		var canonical string
+		if _, network, err := net.ParseCIDR(val); err == nil {
+			canonical = network.String()
+		} else if ip := net.ParseIP(val); ip != nil {
+			if v4 := ip.To4(); v4 != nil {
+				canonical = v4.String() + "/32"
+			} else {
+				canonical = ip.String() + "/128"
+			}
+		} else {
+			return nil, "IP atau CIDR Wi-Fi tidak valid: " + val
+		}
+		if !seen[canonical] {
+			seen[canonical] = true
+			out = append(out, canonical)
+		}
+	}
+	return out, ""
+}
+
+func isClientIPAllowed(clientIP string, allowed []string) bool {
+	ip := net.ParseIP(strings.TrimSpace(clientIP))
+	if ip == nil {
+		return false
+	}
+	for _, entry := range allowed {
+		if _, network, err := net.ParseCIDR(strings.TrimSpace(entry)); err == nil && network.Contains(ip) {
+			return true
+		}
+		if allowedIP := net.ParseIP(strings.TrimSpace(entry)); allowedIP != nil && allowedIP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateBranchSettings(p branchSettings, creating bool) string {
@@ -58,11 +107,33 @@ func validateBranchSettings(p branchSettings, creating bool) string {
 	if p.Description != nil && len(strings.TrimSpace(*p.Description)) > 1000 {
 		return "Keterangan maksimal 1000 karakter."
 	}
+	if p.AllowedIPs != nil {
+		normalized, msg := normalizeAllowedIPs(*p.AllowedIPs)
+		if msg != "" {
+			return msg
+		}
+		*p.AllowedIPs = normalized
+		if p.RequireWifi != nil && *p.RequireWifi && len(normalized) == 0 {
+			return "Masukkan minimal satu IP atau CIDR Wi-Fi kantor jika pembatasan Wi-Fi diaktifkan."
+		}
+	}
 	return ""
 }
 
 func saveBranchLocation(ctx context.Context, tx *sql.Tx, branchID, actorID string, p branchSettings) error {
 	if p.Latitude == nil {
+		if p.RequireWifi != nil || p.AllowedIPs != nil {
+			reqWifi := p.RequireWifi != nil && *p.RequireWifi
+			ips := []string{}
+			if p.AllowedIPs != nil {
+				ips = *p.AllowedIPs
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE attendance_locations SET require_wifi=COALESCE($2,require_wifi),allowed_ips=COALESCE($3,allowed_ips),updated_by=$4,updated_at=now() WHERE branch_id=$1`, branchID, p.RequireWifi, pq.Array(ips), actorID)
+			if p.RequireWifi == nil && !reqWifi {
+				return err
+			}
+			return err
+		}
 		return nil
 	}
 	token := make([]byte, 32)
@@ -70,7 +141,12 @@ func saveBranchLocation(ctx context.Context, tx *sql.Tx, branchID, actorID strin
 		return err
 	}
 	secret := base64.RawURLEncoding.EncodeToString(token)
-	_, err := tx.ExecContext(ctx, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,updated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(branch_id) DO UPDATE SET latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,radius_m=EXCLUDED.radius_m,updated_by=EXCLUDED.updated_by,updated_at=now()`, branchID, *p.Latitude, *p.Longitude, *p.RadiusM, secret, actorID)
+	reqWifi := p.RequireWifi != nil && *p.RequireWifi
+	ips := []string{}
+	if p.AllowedIPs != nil {
+		ips = *p.AllowedIPs
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,require_wifi,allowed_ips,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(branch_id) DO UPDATE SET latitude=EXCLUDED.latitude,longitude=EXCLUDED.longitude,radius_m=EXCLUDED.radius_m,require_wifi=CASE WHEN $9 THEN EXCLUDED.require_wifi ELSE attendance_locations.require_wifi END,allowed_ips=CASE WHEN $10 THEN EXCLUDED.allowed_ips ELSE attendance_locations.allowed_ips END,updated_by=EXCLUDED.updated_by,updated_at=now()`, branchID, *p.Latitude, *p.Longitude, *p.RadiusM, secret, reqWifi, pq.Array(ips), actorID, p.RequireWifi != nil, p.AllowedIPs != nil)
 	return err
 }
 
@@ -80,9 +156,9 @@ func materializeFixedShifts(ctx context.Context, db *sql.DB, from, until, actorI
  CASE WHEN extract(dow FROM day.work_date)::int=ANY(b.fixed_days) THEN b.fixed_start ELSE NULL END,
  CASE WHEN extract(dow FROM day.work_date)::int=ANY(b.fixed_days) THEN b.fixed_end ELSE NULL END,
  NOT (extract(dow FROM day.work_date)::int=ANY(b.fixed_days)),$3,'fixed'
- FROM branches b JOIN employee_directory d ON d.branch_id=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL
+ FROM branches b CROSS JOIN LATERAL generate_series(GREATEST($1::date,b.fixed_effective_date),($2::date-interval '1 day')::date,interval '1 day') AS day(work_date)
+ JOIN employee_directory d ON ` + effectiveBranchExpr("d", "day.work_date") + `=b.id AND d.employment_status='Active' AND d.deleted_at IS NULL
  JOIN users u ON u.id=d.linked_user_id AND u.status='Active'
- CROSS JOIN LATERAL generate_series(GREATEST($1::date,b.fixed_effective_date),($2::date-interval '1 day')::date,interval '1 day') AS day(work_date)
  WHERE b.schedule_type='fixed' AND b.status='Active'
  ON CONFLICT(employee_id,work_date) DO UPDATE SET branch_id=EXCLUDED.branch_id,start_time=EXCLUDED.start_time,end_time=EXCLUDED.end_time,is_off=EXCLUDED.is_off,updated_at=now(),version=attendance_shifts.version+1
  WHERE attendance_shifts.source='fixed' AND attendance_shifts.work_date>=CURRENT_DATE AND (attendance_shifts.branch_id,attendance_shifts.start_time,attendance_shifts.end_time,attendance_shifts.is_off) IS DISTINCT FROM (EXCLUDED.branch_id,EXCLUDED.start_time,EXCLUDED.end_time,EXCLUDED.is_off)`, from, until, actorID)

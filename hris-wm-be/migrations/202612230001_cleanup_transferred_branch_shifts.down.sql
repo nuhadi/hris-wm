@@ -1,0 +1,1 @@
+-- No-op: stale old-branch shift rows removed during transfer cleanup cannot be restored automatically.

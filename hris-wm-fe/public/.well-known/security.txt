@@ -1,0 +1,2 @@
+Contact: mailto:security@wmcenter.id
+Preferred-Languages: id, en

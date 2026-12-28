@@ -21,6 +21,7 @@ export type ClockPreview = {
   locationValid: boolean;
   wifiRequired?: boolean;
   wifiValid?: boolean;
+  clientIp?: string;
   eligible: boolean;
   clockInAt?: string | null;
   message: string;
@@ -454,7 +455,7 @@ export function AttendanceClockOverlay({
                     </span>
                     <div>
                       <b>Wi-Fi Kantor</b>
-                      <small>{clockPreview.wifiValid ? "Terhubung ke IP Wi-Fi cabang" : "Bukan IP Wi-Fi kantor cabang"}</small>
+                      <small>{clockPreview.wifiValid ? "Terhubung ke IP Wi-Fi cabang" : `Bukan IP Wi-Fi kantor cabang${clockPreview.clientIp ? ` (${clockPreview.clientIp})` : ""}`}</small>
                     </div>
                   </div>
                 )}

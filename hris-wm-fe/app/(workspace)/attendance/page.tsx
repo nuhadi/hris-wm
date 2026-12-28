@@ -15,7 +15,7 @@ import "./attendance.css";
 
 export type Shift = { id: string; employeeId?: string; employeeName?: string; workDate: string; branchId: string; branchName?: string; start: string; end: string; off: boolean; version: number; radiusM?: number };
 type ClockEvent = { id: string; workDate: string; type: "IN" | "OUT"; at: string; distanceM: number; late?: boolean; earlyOut?: boolean };
-type ClockPreview = { type: "IN" | "OUT"; qrValue: string; latitude: number; longitude: number; accuracyM: number; branchId: string; branchName: string; workDate: string; shiftStart: string; shiftEnd: string; distanceM: number; radiusM: number; locationValid: boolean; wifiRequired?: boolean; wifiValid?: boolean; eligible: boolean; clockInAt?: string | null; message: string };
+type ClockPreview = { type: "IN" | "OUT"; qrValue: string; latitude: number; longitude: number; accuracyM: number; branchId: string; branchName: string; workDate: string; shiftStart: string; shiftEnd: string; distanceM: number; radiusM: number; locationValid: boolean; wifiRequired?: boolean; wifiValid?: boolean; clientIp?: string; eligible: boolean; clockInAt?: string | null; message: string };
 type Correction = { id: string; employeeId: string; employeeName: string; branchName?: string; workDate: string; type: "IN" | "OUT"; requestedTime: string; reason: string; status: string; reviewNote: string; reviewerName?: string; reviewedAt?: string | null; createdAt?: string; version: number };
 type Location = { branchId: string; branchName: string; latitude: number; longitude: number; radiusM: number };
 type ReportRow = { employeeId: string; employeeName: string; workDate: string; branchId: string; branchName: string; shiftStart: string; shiftEnd: string; off: boolean; scheduled?: boolean; unscheduled?: boolean; clockIn: string; clockOut: string; status: string };
@@ -1039,7 +1039,7 @@ export default function AttendancePage() {
                           {clockPreview.wifiValid ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
                         </svg>
                       </span>
-                      <div><b>Wi-Fi Kantor</b><small>{clockPreview.wifiValid ? "Terhubung ke IP Wi-Fi cabang" : "Bukan IP Wi-Fi kantor cabang"}</small></div>
+                      <div><b>Wi-Fi Kantor</b><small>{clockPreview.wifiValid ? "Terhubung ke IP Wi-Fi cabang" : `Bukan IP Wi-Fi kantor cabang${clockPreview.clientIp ? ` (${clockPreview.clientIp})` : ""}`}</small></div>
                     </div>
                   )}
                 </div>

@@ -575,6 +575,7 @@ type clockValidationResult struct {
 	LocationValid bool
 	WifiRequired  bool
 	WifiValid     bool
+	ClientIP      string
 	ClockInAt     *time.Time
 	Now           time.Time
 }
@@ -656,9 +657,10 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 	}
 	distance := distanceMeters(lat, lon, p.Latitude, p.Longitude)
 	locationValid := distance+p.AccuracyM <= float64(radius)
+	clientIP := resolveLoginClientIP(c.Request)
 	wifiValid := true
 	if requireWifi {
-		wifiValid = isClientIPAllowed(resolveLoginClientIP(c.Request), allowedIPs)
+		wifiValid = isClientIPAllowed(clientIP, allowedIPs)
 	}
 	now := time.Now().In(attendanceZone())
 	workDate, err := resolveClockWorkDate(c, a.DB, u.ID, p.Type, now)
@@ -712,6 +714,7 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 		LocationValid: locationValid,
 		WifiRequired:  requireWifi,
 		WifiValid:     wifiValid,
+		ClientIP:      clientIP,
 		ClockInAt:     clockInAt,
 		Now:           now,
 	}, true
@@ -745,6 +748,7 @@ func attendanceClockPreview(c *gin.Context, a *auth.Service) {
 		"locationValid": res.LocationValid,
 		"wifiRequired":  res.WifiRequired,
 		"wifiValid":     res.WifiValid,
+		"clientIp":      res.ClientIP,
 		"eligible":      res.LocationValid && res.WifiValid,
 		"clockInAt":     res.ClockInAt,
 		"message":       msg,

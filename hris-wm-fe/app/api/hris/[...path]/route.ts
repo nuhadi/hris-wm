@@ -52,7 +52,7 @@ async function callBackend(path: string, method: string, token?: string, body?: 
 }
 
 function getClientIp(req: NextRequest) {
-  return req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
+  return req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
 }
 
 async function handle(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {

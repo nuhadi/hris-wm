@@ -361,6 +361,8 @@ func New(a *auth.Service, origins []string) *gin.Engine {
 	registerIDPRoutes(secured, a)
 	registerPeopleCaseRoutes(secured, a)
 	registerAttendanceRoutes(secured, a)
+	registerLeaveRoutes(secured, a)
+	registerOvertimeRoutes(secured, a)
 	registerEmployeeDirectoryRoutes(secured, a)
 	secured.GET("/wegrow/summary", func(c *gin.Context) { wegrowSummary(c, a) })
 	secured.GET("/wegrow/period", func(c *gin.Context) { wegrowGetPeriod(c, a) })

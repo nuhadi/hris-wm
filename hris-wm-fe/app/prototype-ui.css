@@ -1552,12 +1552,25 @@
 .hris-admin .admin-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 9999;
   background: rgba(12, 25, 50, 0.55);
   backdrop-filter: blur(2px);
   display: grid;
   place-items: center;
   padding: 18px;
+}
+.hris-admin:has(.admin-modal-backdrop, .modal-bg, .p2-modal-bg, dialog.modal[open]) .admin-workspace {
+  position: relative;
+  z-index: 9999 !important;
+}
+.hris-admin .admin-main:has(.admin-modal-backdrop, .modal-bg, .p2-modal-bg, dialog.modal[open]) {
+  position: relative;
+  z-index: 9999;
+}
+.hris-admin:has(.admin-modal-backdrop, .modal-bg, .p2-modal-bg, dialog.modal[open]) #admin-sidebar.sidebar,
+.hris-admin:has(.admin-modal-backdrop, .modal-bg, .p2-modal-bg, dialog.modal[open]) .admin-topbar {
+  z-index: 0 !important;
+  pointer-events: none;
 }
 .hris-admin .admin-modal,
 .hris-admin dialog.admin-dialog {
@@ -1641,7 +1654,7 @@
 @media (max-width: 720px) {
   .hris-admin .admin-modal-backdrop,
   .hris-admin .modal-bg {
-    z-index: 60;
+    z-index: 9999;
     padding: 0 !important;
     align-items: end !important;
     place-items: end center !important;

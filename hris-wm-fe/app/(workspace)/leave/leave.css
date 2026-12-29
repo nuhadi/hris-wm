@@ -373,7 +373,8 @@
   position: fixed;
   inset: 0;
   background: rgba(12, 25, 50, 0.55);
-  z-index: 100;
+  backdrop-filter: blur(2px);
+  z-index: 9999;
   display: grid;
   place-items: center;
   padding: 18px;

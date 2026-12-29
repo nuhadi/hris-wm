@@ -1,0 +1,141 @@
+/* Overtime extensions mirroring V125 prototype (.p2-ot-*) */
+.p2-ot-groups {
+  display: inline-flex;
+  gap: 6px;
+  background: #f3f6fb;
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line, #d9e5f2);
+}
+
+.p2-ot-groups button {
+  border: 0;
+  background: transparent;
+  padding: 8px 16px;
+  border-radius: 9px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--muted, #526b89);
+  cursor: pointer;
+}
+
+.p2-ot-groups button.active {
+  background: var(--primary, #193b74);
+  color: #fff;
+}
+
+.p2-ot-summary {
+  min-width: 0;
+  border: 1px solid var(--line, #d9e5f2);
+  background: #f4f7fc;
+  padding: 12px 14px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--ink, #112a55);
+}
+
+.p2-ot-summary small {
+  font-weight: 700;
+  font-size: 10px;
+  color: var(--muted, #526b89);
+  display: block;
+  letter-spacing: 0.4px;
+}
+
+.p2-ot-summary strong {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.p2-ot-summary span {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.p2-ot-breakdown {
+  display: flex;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+}
+
+.p2-ot-breakdown span {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+}
+
+.p2-ot-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 86px;
+  align-items: end;
+  gap: 7px 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line, #d9e5f2);
+}
+
+.p2-ot-rowinfo,
+.p2-ot-day {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--muted, #526b89);
+}
+
+.p2-ot-day {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.p2-ot-day select {
+  min-height: 32px;
+  width: auto;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: #fff;
+  color: var(--ink, #112a55);
+}
+
+.p2-ot-conflict input {
+  border-color: #c73c48;
+  background: #fff7f7;
+}
+
+.p2-ot-conflict .p2-ot-rowinfo,
+.p2-ot-invalid > span:last-child {
+  color: #b62f3c;
+  font-weight: 700;
+}
+
+.p2-ot-add {
+  align-self: flex-start;
+  width: fit-content;
+  margin-top: 8px;
+}
+
+.p2-split {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line, #d9e5f2);
+  font-size: 13px;
+}
+
+.p2-split:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 760px) {
+  .p2-ot-range {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .p2-ot-spacer {
+    display: none;
+  }
+}

@@ -30,8 +30,12 @@ type attendanceReportRow struct {
 	ClockIn      string `json:"clockIn"`
 	ClockOut     string `json:"clockOut"`
 	Status       string `json:"status"`
-	Late         bool   `json:"late"`
-	EarlyOut     bool   `json:"earlyOut"`
+	Late          bool    `json:"late"`
+	EarlyOut      bool    `json:"earlyOut"`
+	LeaveID       string  `json:"leaveId,omitempty"`
+	LeaveDays     float64 `json:"leaveDays,omitempty"`
+	LeaveLabel    string  `json:"leaveLabel,omitempty"`
+	LeaveConflict bool    `json:"leaveConflict,omitempty"`
 }
 
 type attendanceMonthlyEmployee struct {
@@ -219,7 +223,31 @@ LIMIT 10000`, month+"-01", end, branch, employee)
 	today := attendanceToday()
 	items := []attendanceReportRow{}
 	employeeTotals := map[string]*attendanceMonthlyEmployee{}
-	summary := map[string]int{"Complete": 0, "Pending": 0, "Absent": 0, "Missing In": 0, "Missing Out": 0, "Off": 0, "Unscheduled": 0}
+	summary := map[string]int{"Complete": 0, "Pending": 0, "Absent": 0, "Missing In": 0, "Missing Out": 0, "Off": 0, "Unscheduled": 0, "Approved Leave": 0, "Unpaid Leave": 0}
+	type approvedLeaveMark struct {
+		ID        string
+		Paid      bool
+		IsHalfDay bool
+	}
+	leaveMarks := map[string]approvedLeaveMark{}
+	if lRows, lErr := a.DB.QueryContext(c, `
+		SELECT id, user_id, paid, is_half_day, work_dates
+		FROM leave_requests
+		WHERE status='Approved' AND start_date < $2::date AND end_date >= $1::date`, month+"-01", end); lErr == nil {
+		for lRows.Next() {
+			var lid, luid string
+			var lpaid, lhalf bool
+			var wRaw []byte
+			if sErr := lRows.Scan(&lid, &luid, &lpaid, &lhalf, &wRaw); sErr == nil {
+				var wDates []string
+				_ = json.Unmarshal(wRaw, &wDates)
+				for _, wd := range wDates {
+					leaveMarks[luid+"|"+wd] = approvedLeaveMark{ID: lid, Paid: lpaid, IsHalfDay: lhalf}
+				}
+			}
+		}
+		lRows.Close()
+	}
 	for rows.Next() {
 		var userID, outDate string
 		var hasShift bool
@@ -235,6 +263,31 @@ LIMIT 10000`, month+"-01", end, branch, employee)
 		x.Status = attendanceDayStatusForReport(hasShift, x.Off, x.WorkDate, today, x.ClockIn, x.ClockOut)
 		x.Late = x.Scheduled && isClockInLateHHMM(x.ShiftStart, x.ClockIn)
 		x.EarlyOut = x.Scheduled && isClockOutEarlyHHMM(x.WorkDate, x.ShiftStart, x.ShiftEnd, x.ClockOut, outDate)
+		lm, hasLeave := leaveMarks[userID+"|"+x.WorkDate]
+		if hasLeave {
+			x.LeaveID = lm.ID
+			if lm.IsHalfDay {
+				x.LeaveDays = 0.5
+			} else {
+				x.LeaveDays = 1
+			}
+			if hasPresent {
+				x.LeaveConflict = true
+				x.LeaveLabel = "Leave / Attendance Conflict"
+			} else if lm.IsHalfDay {
+				x.LeaveLabel = "Half-day Leave"
+			} else if lm.Paid {
+				x.LeaveLabel = "Approved Leave"
+				if x.Status == "Absent" {
+					x.Status = "Approved Leave"
+				}
+			} else {
+				x.LeaveLabel = "Unpaid Leave"
+				if x.Status == "Absent" {
+					x.Status = "Unpaid Leave"
+				}
+			}
+		}
 		summary[x.Status]++
 
 		total := employeeTotals[userID]
@@ -254,7 +307,7 @@ LIMIT 10000`, month+"-01", end, branch, employee)
 		if x.EarlyOut {
 			total.EarlyOut++
 		}
-		if x.Scheduled && !hasPresent && x.WorkDate < today {
+		if x.Scheduled && !hasPresent && x.WorkDate < today && (!hasLeave || lm.IsHalfDay) {
 			total.Absent++
 		}
 		if hasShift && x.Off {

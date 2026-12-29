@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/toast";
+import { AttendanceSelfieCapture } from "@/components/attendance-selfie-capture";
 
 export type ClockPreview = {
   type: "IN" | "OUT";
@@ -19,6 +20,10 @@ export type ClockPreview = {
   distanceM: number;
   radiusM: number;
   locationValid: boolean;
+  wifiRequired?: boolean;
+  wifiValid?: boolean;
+  selfieRequired?: boolean;
+  clientIp?: string;
   eligible: boolean;
   clockInAt?: string | null;
   message: string;
@@ -75,11 +80,13 @@ export function useAttendanceClockFlow(onSuccess?: () => Promise<void> | void) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [scanning, setScanning] = useState(false);
-  const [clockFlow, setClockFlow] = useState<null | "scan" | "verify" | "success">(null);
+  const [clockFlow, setClockFlow] = useState<null | "scan" | "verify" | "selfie" | "success">(null);
   const [clockActionType, setClockActionType] = useState<"IN" | "OUT">("IN");
   const [scanMessage, setScanMessage] = useState("");
   const [successRecord, setSuccessRecord] = useState<SuccessRecord | null>(null);
   const [clockPreview, setClockPreview] = useState<ClockPreview | null>(null);
+  const [selfieBlob, setSelfieBlob] = useState<Blob | null>(null);
+  const [selfieUrl, setSelfieUrl] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const clockKeys = useRef<Record<string, string>>({});
@@ -100,7 +107,7 @@ export function useAttendanceClockFlow(onSuccess?: () => Promise<void> | void) {
       toast(msg, "error");
       return;
     }
-    if (!trimmed.startsWith("WMATT:")) {
+    if (!trimmed.startsWith("WMATT:") && !trimmed.startsWith("WMATT-D:")) {
       const msg = "QR tidak dikenali. Pastikan memindai QR presensi cabang yang valid.";
       setError(msg);
       setClockPreview(null);
@@ -116,6 +123,8 @@ export function useAttendanceClockFlow(onSuccess?: () => Promise<void> | void) {
     }
     setClockActionType(actionType);
     setClockPreview(null);
+    setSelfieBlob(null);
+    if (selfieUrl) { URL.revokeObjectURL(selfieUrl); setSelfieUrl(null); }
     setClockFlow("verify");
     setBusy(true);
     setError("");
@@ -207,14 +216,22 @@ export function useAttendanceClockFlow(onSuccess?: () => Promise<void> | void) {
     try {
       const key = `${clockPreview.workDate}-${clockPreview.type}`;
       clockKeys.current[key] ??= crypto.randomUUID();
-      const result = await api<{ late?: boolean; earlyOut?: boolean }>("attendance/clock", "POST", {
+      const payloadObj = {
         type: clockPreview.type,
         qrValue: clockPreview.qrValue,
         latitude: clockPreview.latitude,
         longitude: clockPreview.longitude,
         accuracyM: clockPreview.accuracyM,
         requestKey: clockKeys.current[key],
-      });
+      };
+      let body: unknown = payloadObj;
+      if (selfieBlob) {
+        const fd = new FormData();
+        fd.append("payload", JSON.stringify(payloadObj));
+        fd.append("selfie", selfieBlob, "selfie.jpg");
+        body = fd;
+      }
+      const result = await api<{ late?: boolean; earlyOut?: boolean }>("attendance/clock", "POST", body);
       delete clockKeys.current[key];
       const suffix =
         clockPreview.type === "IN" && result?.late
@@ -240,6 +257,8 @@ export function useAttendanceClockFlow(onSuccess?: () => Promise<void> | void) {
       });
       setClockFlow("success");
       setClockPreview(null);
+      setSelfieBlob(null);
+      if (selfieUrl) { URL.revokeObjectURL(selfieUrl); setSelfieUrl(null); }
       await onSuccess?.();
     } catch (cause) {
       const msg = (cause as Error).message;
@@ -259,6 +278,10 @@ export function useAttendanceClockFlow(onSuccess?: () => Promise<void> | void) {
     scanMessage,
     successRecord,
     clockPreview,
+    selfieBlob,
+    selfieUrl,
+    setSelfieBlob,
+    setSelfieUrl,
     videoRef,
     startScan,
     stopScan,
@@ -287,6 +310,10 @@ export function AttendanceClockOverlay({
     scanMessage,
     successRecord,
     clockPreview,
+    selfieBlob,
+    selfieUrl,
+    setSelfieBlob,
+    setSelfieUrl,
     videoRef,
     startScan,
     stopScan,
@@ -299,7 +326,7 @@ export function AttendanceClockOverlay({
   if (!clockFlow) return null;
 
   return (
-    <div className={`a77-overlay${clockFlow === "scan" ? " dark" : ""}`}>
+    <div className={`a77-overlay${clockFlow === "scan" || clockFlow === "selfie" ? " dark" : ""}`}>
       <section
         className="a77-flow"
         role="dialog"
@@ -309,7 +336,9 @@ export function AttendanceClockOverlay({
             ? "Scan QR Code"
             : clockFlow === "verify"
               ? "Attendance Verification"
-              : "Attendance Success"
+              : clockFlow === "selfie"
+                ? "Selfie Verification"
+                : "Attendance Success"
         }
       >
         <header>
@@ -320,7 +349,10 @@ export function AttendanceClockOverlay({
             disabled={busy}
             onClick={() => {
               stopScan();
-              if (clockFlow === "verify") {
+              if (clockFlow === "selfie") {
+                setError("");
+                setClockFlow("verify");
+              } else if (clockFlow === "verify") {
                 setClockPreview(null);
                 setError("");
                 setClockFlow("scan");
@@ -338,7 +370,9 @@ export function AttendanceClockOverlay({
               ? "Scan QR Code"
               : clockFlow === "verify"
                 ? "Attendance Verification"
-                : "Attendance Success"}
+                : clockFlow === "selfie"
+                  ? "Selfie Verification"
+                  : "Attendance Success"}
           </b>
           <span />
         </header>
@@ -425,9 +459,9 @@ export function AttendanceClockOverlay({
                   </div>
                 </div>
                 <div className="a77-ver-row">
-                  <span className={passed ? "a77-green" : "a77-muted"}>
+                  <span className={clockPreview?.locationValid ? "a77-green" : "a77-muted"}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      {passed ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
+                      {clockPreview?.locationValid ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
                     </svg>
                   </span>
                   <div>
@@ -443,6 +477,19 @@ export function AttendanceClockOverlay({
                     </small>
                   </div>
                 </div>
+                {clockPreview?.wifiRequired && (
+                  <div className="a77-ver-row">
+                    <span className={clockPreview.wifiValid ? "a77-green" : "a77-muted"}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        {clockPreview.wifiValid ? <path d="m5 12 4 4L19 6" /> : <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" /></>}
+                      </svg>
+                    </span>
+                    <div>
+                      <b>Office Wi-Fi</b>
+                      <small>{clockPreview.wifiValid ? "Connected to branch Wi-Fi" : `Not on branch Wi-Fi${clockPreview.clientIp ? ` (${clockPreview.clientIp})` : ""}`}</small>
+                    </div>
+                  </div>
+                )}
               </div>
               {errMsg && <div className="a77-error" role="alert">{errMsg}</div>}
               {busy ? (
@@ -450,9 +497,15 @@ export function AttendanceClockOverlay({
                   Cancel
                 </button>
               ) : passed ? (
-                <button type="button" className="btn primary a77-main-btn" disabled={busy} onClick={() => void confirmClock()}>
-                  Confirm {clockActionType === "IN" ? "Clock In" : "Clock Out"}
-                </button>
+                clockPreview?.selfieRequired ? (
+                  <button type="button" className="btn primary a77-main-btn" onClick={() => { setError(""); setClockFlow("selfie"); }}>
+                    Continue to Selfie
+                  </button>
+                ) : (
+                  <button type="button" className="btn primary a77-main-btn" disabled={busy} onClick={() => void confirmClock()}>
+                    Confirm {clockActionType === "IN" ? "Clock In" : "Clock Out"}
+                  </button>
+                )
               ) : (
                 <button type="button" className="btn primary a77-main-btn" onClick={() => void startScan(clockActionType)}>
                   Try Again
@@ -461,6 +514,25 @@ export function AttendanceClockOverlay({
             </div>
           );
         })()}
+
+        {clockFlow === "selfie" && clockPreview && (
+          <AttendanceSelfieCapture
+            branchName={clockPreview.branchName}
+            actionType={clockActionType}
+            latitude={clockPreview.latitude}
+            longitude={clockPreview.longitude}
+            accuracyM={clockPreview.accuracyM}
+            busy={busy}
+            error={error}
+            capturedUrl={selfieUrl}
+            hasBlob={Boolean(selfieBlob)}
+            onCapture={(blob, url) => {
+              setSelfieBlob(blob);
+              setSelfieUrl(url);
+            }}
+            onConfirm={() => void confirmClock()}
+          />
+        )}
 
         {clockFlow === "success" && successRecord && (
           <div className="a77-result">

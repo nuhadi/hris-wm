@@ -1,16 +1,19 @@
 package routes
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lib/pq"
 	"github.com/segmentio/ksuid"
 	"hris-wm-be/internal/auth"
 )
@@ -60,6 +63,8 @@ func registerAttendanceRoutes(r *gin.RouterGroup, a *auth.Service) {
 	r.POST("/attendance/shifts/import", attendanceAccess(a, "attendance.manage", true), func(c *gin.Context) { attendanceImportShifts(c, a) })
 	r.GET("/attendance/locations", attendanceAccess(a, "attendance.review", true), func(c *gin.Context) { attendanceLocations(c, a) })
 	r.GET("/attendance/locations/:branch/qr", attendanceAccess(a, "attendance.qr.view", true), func(c *gin.Context) { attendanceLocationQR(c, a) })
+	r.GET("/attendance/locations/:branch/qr-kiosk", attendanceAccess(a, "attendance.qr.view", true), func(c *gin.Context) { attendanceLocationQRKiosk(c, a) })
+	r.GET("/attendance/logs/:id/selfie", attendanceAccess(a, "attendance.review", true), func(c *gin.Context) { attendanceLogSelfie(c, a) })
 	r.POST("/attendance/corrections/batch", attendanceAccess(a, "attendance.correct", false), func(c *gin.Context) { attendanceCreateCorrectionsBatch(c, a) })
 	r.PUT("/attendance/locations/:branch", attendanceAccess(a, "attendance.manage", true), func(c *gin.Context) { attendanceSaveLocation(c, a) })
 	r.POST("/attendance/clock/preview", attendanceAccess(a, "attendance.clock", false), func(c *gin.Context) { attendanceClockPreview(c, a) })
@@ -458,7 +463,7 @@ func attendanceSaveShift(c *gin.Context, a *auth.Service) {
 
 func attendanceLocations(c *gin.Context, a *auth.Service) {
 	items := []gin.H{}
-	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.name,l.latitude,l.longitude,l.radius_m,l.updated_at FROM attendance_locations l JOIN branches b ON b.id=l.branch_id ORDER BY b.name`)
+	rows, err := a.DB.QueryContext(c, `SELECT b.id,b.name,l.latitude,l.longitude,l.radius_m,l.require_wifi,l.allowed_ips,l.require_dynamic_qr,l.require_selfie,l.updated_at FROM attendance_locations l JOIN branches b ON b.id=l.branch_id ORDER BY b.name`)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -468,12 +473,14 @@ func attendanceLocations(c *gin.Context, a *auth.Service) {
 		var id, name string
 		var lat, lon float64
 		var radius int
+		var requireWifi, requireDynamicQR, requireSelfie bool
+		var allowedIPs []string
 		var at time.Time
-		if rows.Scan(&id, &name, &lat, &lon, &radius, &at) != nil {
+		if rows.Scan(&id, &name, &lat, &lon, &radius, &requireWifi, pq.Array(&allowedIPs), &requireDynamicQR, &requireSelfie, &at) != nil {
 			fail(c, 500, "Gagal membaca lokasi.")
 			return
 		}
-		items = append(items, gin.H{"branchId": id, "branchName": name, "latitude": lat, "longitude": lon, "radiusM": radius, "updatedAt": at})
+		items = append(items, gin.H{"branchId": id, "branchName": name, "latitude": lat, "longitude": lon, "radiusM": radius, "requireWifi": requireWifi, "allowedIps": allowedIPs, "requireDynamicQr": requireDynamicQR, "requireSelfie": requireSelfie, "updatedAt": at})
 	}
 	ok(c, gin.H{"items": items})
 }
@@ -490,18 +497,90 @@ func attendanceLocationQR(c *gin.Context, a *auth.Service) {
 	}
 	ok(c, gin.H{"branchId": c.Param("branch"), "qrValue": "WMATT:" + c.Param("branch") + ":" + token})
 }
+
+func attendanceLocationQRKiosk(c *gin.Context, a *auth.Service) {
+	var token, branchName string
+	var requireDynamic bool
+	err := a.DB.QueryRowContext(c, `SELECT l.qr_token,b.name,l.require_dynamic_qr FROM attendance_locations l JOIN branches b ON b.id=l.branch_id WHERE l.branch_id=$1`, c.Param("branch")).Scan(&token, &branchName, &requireDynamic)
+	if err == sql.ErrNoRows {
+		fail(c, 404, "QR cabang belum tersedia.")
+		return
+	}
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	qrValue, expiresIn := formatDynamicQR(c.Param("branch"), token, time.Now())
+	ok(c, gin.H{
+		"branchId":         c.Param("branch"),
+		"branchName":       branchName,
+		"qrValue":          qrValue,
+		"expiresInSeconds": expiresIn,
+		"intervalSeconds":  int(dynamicQRStepSeconds),
+		"requireDynamicQr": requireDynamic,
+	})
+}
+
+func attendanceLogSelfie(c *gin.Context, a *auth.Service) {
+	var selfieKey string
+	err := a.DB.QueryRowContext(c, `SELECT selfie_key FROM attendance_events WHERE id=$1`, c.Param("id")).Scan(&selfieKey)
+	if err == sql.ErrNoRows || selfieKey == "" {
+		fail(c, 404, "Foto selfie tidak ditemukan.")
+		return
+	}
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if a.Storage == nil {
+		fail(c, 503, "Object storage belum dikonfigurasi.")
+		return
+	}
+	obj, err := a.Storage.Open(c, selfieKey)
+	if err != nil {
+		fail(c, 404, "Foto selfie tidak tersedia.")
+		return
+	}
+	defer obj.Close()
+	info, err := obj.Stat()
+	if err != nil {
+		fail(c, 404, "Foto selfie tidak tersedia.")
+		return
+	}
+	ct := info.ContentType
+	if ct == "" {
+		ct = "image/jpeg"
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.DataFromReader(http.StatusOK, info.Size, ct, obj, nil)
+}
 func attendanceSaveLocation(c *gin.Context, a *auth.Service) {
 	u, _ := current(c)
 	var p struct {
-		Latitude  float64 `json:"latitude"`
-		Longitude float64 `json:"longitude"`
-		RadiusM   int     `json:"radiusM"`
+		Latitude    float64   `json:"latitude"`
+		Longitude   float64   `json:"longitude"`
+		RadiusM     int       `json:"radiusM"`
+		RequireWifi *bool     `json:"requireWifi"`
+		AllowedIPs  *[]string `json:"allowedIps"`
 	}
 	if !bind(c, &p) {
 		return
 	}
 	if math.IsNaN(p.Latitude) || math.IsNaN(p.Longitude) || math.Abs(p.Latitude) > 90 || math.Abs(p.Longitude) > 180 || p.RadiusM < 20 || p.RadiusM > 2000 {
 		fail(c, 400, "Koordinat atau radius tidak valid.")
+		return
+	}
+	ips := []string{}
+	if p.AllowedIPs != nil {
+		normalized, msg := normalizeAllowedIPs(*p.AllowedIPs)
+		if msg != "" {
+			fail(c, 400, msg)
+			return
+		}
+		ips = normalized
+	}
+	if p.RequireWifi != nil && *p.RequireWifi && p.AllowedIPs != nil && len(ips) == 0 {
+		fail(c, 400, "Masukkan minimal satu IP atau CIDR Wi-Fi kantor jika pembatasan Wi-Fi diaktifkan.")
 		return
 	}
 	token := make([]byte, 32)
@@ -520,7 +599,8 @@ func attendanceSaveLocation(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
-	err = a.DB.QueryRowContext(c, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,updated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(branch_id) DO UPDATE SET latitude=$2,longitude=$3,radius_m=$4,updated_by=$6,updated_at=now() RETURNING qr_token`, c.Param("branch"), p.Latitude, p.Longitude, p.RadiusM, secret, u.ID).Scan(&secret)
+	reqWifi := p.RequireWifi != nil && *p.RequireWifi
+	err = a.DB.QueryRowContext(c, `INSERT INTO attendance_locations(branch_id,latitude,longitude,radius_m,qr_token,require_wifi,allowed_ips,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(branch_id) DO UPDATE SET latitude=$2,longitude=$3,radius_m=$4,require_wifi=CASE WHEN $9 THEN $6 ELSE attendance_locations.require_wifi END,allowed_ips=CASE WHEN $10 THEN $7 ELSE attendance_locations.allowed_ips END,updated_by=$8,updated_at=now() RETURNING qr_token`, c.Param("branch"), p.Latitude, p.Longitude, p.RadiusM, secret, reqWifi, pq.Array(ips), u.ID, p.RequireWifi != nil, p.AllowedIPs != nil).Scan(&secret)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -553,8 +633,13 @@ type clockValidationResult struct {
 	ShiftEnd      string
 	DistanceM     float64
 	RadiusM       int
-	LocationValid bool
-	ClockInAt     *time.Time
+	LocationValid     bool
+	WifiRequired      bool
+	WifiValid         bool
+	DynamicQRRequired bool
+	SelfieRequired    bool
+	ClientIP          string
+	ClockInAt         *time.Time
 	Now           time.Time
 }
 
@@ -614,16 +699,18 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 		fail(c, 400, "Data presensi atau akurasi lokasi tidak valid.")
 		return nil, false
 	}
-	parts := strings.Split(p.QRValue, ":")
-	if len(parts) != 3 || parts[0] != "WMATT" {
+	qrBranchID, okQR := parseQRBranchID(p.QRValue)
+	if !okQR {
 		fail(c, 400, "QR tidak valid.")
 		return nil, false
 	}
 	var lat, lon float64
 	var radius int
 	var token, qrBranchName string
-	err := a.DB.QueryRowContext(c, `SELECT l.latitude,l.longitude,l.radius_m,l.qr_token,b.name FROM attendance_locations l JOIN branches b ON b.id=l.branch_id WHERE l.branch_id=$1`, parts[1]).Scan(&lat, &lon, &radius, &token, &qrBranchName)
-	if err == sql.ErrNoRows || token != parts[2] {
+	var requireWifi, requireDynamic, requireSelfie bool
+	var allowedIPs []string
+	err := a.DB.QueryRowContext(c, `SELECT l.latitude,l.longitude,l.radius_m,l.qr_token,b.name,l.require_wifi,l.allowed_ips,l.require_dynamic_qr,l.require_selfie FROM attendance_locations l JOIN branches b ON b.id=l.branch_id WHERE l.branch_id=$1`, qrBranchID).Scan(&lat, &lon, &radius, &token, &qrBranchName, &requireWifi, pq.Array(&allowedIPs), &requireDynamic, &requireSelfie)
+	if err == sql.ErrNoRows {
 		fail(c, 400, "QR tidak valid atau telah diganti.")
 		return nil, false
 	}
@@ -631,9 +718,18 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 		writeError(c, err)
 		return nil, false
 	}
+	now := time.Now().In(attendanceZone())
+	if qrOK, qrMsg := verifyQRValue(p.QRValue, qrBranchID, token, requireDynamic, now); !qrOK {
+		fail(c, 400, qrMsg)
+		return nil, false
+	}
 	distance := distanceMeters(lat, lon, p.Latitude, p.Longitude)
 	locationValid := distance+p.AccuracyM <= float64(radius)
-	now := time.Now().In(attendanceZone())
+	clientIP := resolveLoginClientIP(c.Request)
+	wifiValid := true
+	if requireWifi {
+		wifiValid = isClientIPAllowed(clientIP, allowedIPs)
+	}
 	workDate, err := resolveClockWorkDate(c, a.DB, u.ID, p.Type, now)
 	if err != nil {
 		writeError(c, err)
@@ -650,7 +746,7 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 		writeError(c, err)
 		return nil, false
 	}
-	if off || branch != parts[1] {
+	if off || branch != qrBranchID {
 		fail(c, 422, "QR tidak sesuai dengan jadwal cabang hari ini.")
 		return nil, false
 	}
@@ -682,8 +778,13 @@ func validateClockRequest(c *gin.Context, a *auth.Service, u auth.User, p clockP
 		ShiftEnd:      shiftEnd,
 		DistanceM:     distance,
 		RadiusM:       radius,
-		LocationValid: locationValid,
-		ClockInAt:     clockInAt,
+		LocationValid:     locationValid,
+		WifiRequired:      requireWifi,
+		WifiValid:         wifiValid,
+		DynamicQRRequired: requireDynamic,
+		SelfieRequired:    requireSelfie,
+		ClientIP:          clientIP,
+		ClockInAt:         clockInAt,
 		Now:           now,
 	}, true
 }
@@ -699,7 +800,9 @@ func attendanceClockPreview(c *gin.Context, a *auth.Service) {
 		return
 	}
 	msg := "Lokasi terverifikasi di dalam radius cabang."
-	if !res.LocationValid {
+	if !res.WifiValid {
+		msg = "Anda tidak terhubung ke Wi-Fi kantor cabang yang diizinkan."
+	} else if !res.LocationValid {
 		msg = "Lokasi berada di luar radius cabang atau akurasi GPS terlalu rendah."
 	}
 	ok(c, gin.H{
@@ -711,8 +814,13 @@ func attendanceClockPreview(c *gin.Context, a *auth.Service) {
 		"distanceM":     int(math.Round(res.DistanceM)),
 		"accuracyM":     int(math.Round(p.AccuracyM)),
 		"radiusM":       res.RadiusM,
-		"locationValid": res.LocationValid,
-		"eligible":      res.LocationValid,
+		"locationValid":     res.LocationValid,
+		"wifiRequired":      res.WifiRequired,
+		"wifiValid":         res.WifiValid,
+		"dynamicQrRequired": res.DynamicQRRequired,
+		"selfieRequired":    res.SelfieRequired,
+		"clientIp":          res.ClientIP,
+		"eligible":          res.LocationValid && res.WifiValid,
 		"clockInAt":     res.ClockInAt,
 		"message":       msg,
 	})
@@ -721,7 +829,37 @@ func attendanceClockPreview(c *gin.Context, a *auth.Service) {
 func attendanceClock(c *gin.Context, a *auth.Service) {
 	u, _ := current(c)
 	var p clockPayload
-	if !bind(c, &p) {
+	var selfieBytes []byte
+	var selfieContentType string
+	if strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") {
+		rawPayload := c.PostForm("payload")
+		if rawPayload == "" || json.Unmarshal([]byte(rawPayload), &p) != nil {
+			fail(c, 400, "Data presensi tidak valid.")
+			return
+		}
+		if fh, err := c.FormFile("selfie"); err == nil && fh != nil {
+			if fh.Size > 5<<20 {
+				fail(c, 400, "Ukuran foto selfie maksimal 5 MB.")
+				return
+			}
+			f, err := fh.Open()
+			if err != nil {
+				fail(c, 400, "Gagal membaca foto selfie.")
+				return
+			}
+			selfieBytes, err = io.ReadAll(io.LimitReader(f, (5<<20)+1))
+			_ = f.Close()
+			if err != nil || len(selfieBytes) == 0 || len(selfieBytes) > 5<<20 {
+				fail(c, 400, "Foto selfie tidak valid.")
+				return
+			}
+			selfieContentType = http.DetectContentType(selfieBytes)
+			if selfieContentType != "image/jpeg" && selfieContentType != "image/png" && selfieContentType != "image/webp" {
+				fail(c, 400, "Format foto selfie harus JPG, PNG, atau WebP.")
+				return
+			}
+		}
+	} else if !bind(c, &p) {
 		return
 	}
 	if len(p.RequestKey) < 8 || len(p.RequestKey) > 100 {
@@ -747,11 +885,52 @@ func attendanceClock(c *gin.Context, a *auth.Service) {
 	if !valid {
 		return
 	}
+	if !res.WifiValid {
+		fail(c, 422, "Anda harus terhubung ke Wi-Fi kantor cabang untuk melakukan presensi.")
+		return
+	}
 	if !res.LocationValid {
 		fail(c, 422, "Lokasi berada di luar radius cabang atau akurasi GPS terlalu rendah.")
 		return
 	}
+	if res.SelfieRequired && len(selfieBytes) == 0 {
+		fail(c, 422, "Cabang ini mewajibkan foto selfie kamera saat presensi.")
+		return
+	}
 	id := ksuid.New().String()
+	selfieKey := ""
+	if len(selfieBytes) > 0 {
+		if a.Storage == nil {
+			fail(c, 503, "Object storage belum dikonfigurasi untuk menyimpan selfie.")
+			return
+		}
+		ext := ".jpg"
+		if selfieContentType == "image/png" {
+			ext = ".png"
+		} else if selfieContentType == "image/webp" {
+			ext = ".webp"
+		}
+		key, err := a.Storage.Put(c, "attendance-selfies/"+res.WorkDate+"/"+id+ext, selfieContentType, int64(len(selfieBytes)), bytes.NewReader(selfieBytes))
+		if err != nil {
+			writeError(c, err)
+			return
+		}
+		selfieKey = key
+	}
+	var prevLat, prevLon sql.NullFloat64
+	var prevIP sql.NullString
+	var prevAt sql.NullTime
+	_ = a.DB.QueryRowContext(c, `SELECT latitude,longitude,client_ip,occurred_at FROM attendance_events WHERE employee_id=$1 AND latitude IS NOT NULL ORDER BY occurred_at DESC LIMIT 1`, u.ID).Scan(&prevLat, &prevLon, &prevIP, &prevAt)
+	var prevLatPtr, prevLonPtr *float64
+	var prevAtPtr *time.Time
+	if prevLat.Valid && prevLon.Valid {
+		prevLatPtr = &prevLat.Float64
+		prevLonPtr = &prevLon.Float64
+	}
+	if prevAt.Valid {
+		prevAtPtr = &prevAt.Time
+	}
+	anomalyFlags := detectAttendanceAnomalies(p.Latitude, p.Longitude, p.AccuracyM, res.ClientIP, res.Now, prevLatPtr, prevLonPtr, prevIP.String, prevAtPtr)
 	tx, err := a.DB.BeginTx(c, nil)
 	if err != nil {
 		writeError(c, err)
@@ -759,7 +938,7 @@ func attendanceClock(c *gin.Context, a *auth.Service) {
 	}
 	defer tx.Rollback()
 	var occurredAt time.Time
-	err = tx.QueryRowContext(c, `INSERT INTO attendance_events(id,employee_id,work_date,event_type,branch_id,distance_m,accuracy_m,request_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id,occurred_at`, id, u.ID, res.WorkDate, p.Type, res.BranchID, int(math.Round(res.DistanceM)), p.AccuracyM, p.RequestKey).Scan(&id, &occurredAt)
+	err = tx.QueryRowContext(c, `INSERT INTO attendance_events(id,employee_id,work_date,event_type,branch_id,distance_m,accuracy_m,request_key,latitude,longitude,client_ip,selfie_key,anomaly_flags) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id,occurred_at`, id, u.ID, res.WorkDate, p.Type, res.BranchID, int(math.Round(res.DistanceM)), p.AccuracyM, p.RequestKey, p.Latitude, p.Longitude, res.ClientIP, selfieKey, pq.Array(anomalyFlags)).Scan(&id, &occurredAt)
 	if err == sql.ErrNoRows {
 		fail(c, 409, "Presensi sudah tercatat. Muat ulang halaman.")
 		return

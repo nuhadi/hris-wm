@@ -150,7 +150,7 @@ async function handle(req: NextRequest, context: { params: Promise<{ path: strin
       if (rotated) setTokens(response, rotated);
       return attachSessionExpiry(response, rotated?.refreshToken ?? jar.get("hris_refresh")?.value);
     }
-    if (/^ga\/requests\/[^/]+\/attachments\/[^/]+$/.test(path) || /^(loan|legal|referral)\/requests\/[^/]+\/files\/[^/]+$/.test(path) || /^(leave|overtime)\/requests\/[^/]+\/attachment$/.test(path)) {
+    if (/^ga\/requests\/[^/]+\/attachments\/[^/]+$/.test(path) || /^(loan|legal|referral)\/requests\/[^/]+\/files\/[^/]+$/.test(path) || /^(leave|overtime)\/requests\/[^/]+\/attachment$/.test(path) || /^attendance\/logs\/[^/]+\/selfie$/.test(path)) {
       if (!upstream.ok && upstream.headers.get("content-type")?.includes("application/json")) {
         const body = await upstream.json() as Envelope<unknown>;
         const response = NextResponse.json(body, { status: upstream.status, headers: { "Cache-Control": "no-store" } });

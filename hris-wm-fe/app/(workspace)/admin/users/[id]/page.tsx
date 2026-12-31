@@ -14,6 +14,7 @@ export default function UserDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [user, setUser] = useState<AdminUser | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
+  const [currentRoles, setCurrentRoles] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
@@ -23,9 +24,14 @@ export default function UserDetailPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api<AdminUser>(`admin/users/${encodeURIComponent(id)}`), api<Role[]>("admin/roles")])
-      .then(([account, availableRoles]) => {
+    Promise.all([
+      api<{ roles?: string[] }>("auth/session").catch(() => null),
+      api<AdminUser>(`admin/users/${encodeURIComponent(id)}`),
+      api<Role[]>("admin/roles"),
+    ])
+      .then(([session, account, availableRoles]) => {
         if (cancelled) return;
+        setCurrentRoles(session?.roles ?? []);
         setUser(account);
         setRoles(availableRoles);
       })
@@ -59,8 +65,9 @@ export default function UserDetailPage() {
     } catch (error) { toast((error as Error).message); }
     finally { setStatusBusy(false); }
   }
+  const canManageTarget = !user.roles.includes("superitadmin") && (!user.systemManaged || (currentRoles.includes("superitadmin") && user.roles.includes("superadmin")));
   return <div className="user-detail-page">
-    <PageBanner eyebrow="USER MANAGEMENT" title={user.employeeName || user.name} description="Detail akun CMS dan akses pengguna." action={<div className="user-detail-actions"><button className="btn" type="button" disabled={user.systemManaged || (user.status !== "Active" && !!user.employeeId && user.employmentStatus !== "Active")} onClick={() => setConfirmStatus(true)}>{user.status === "Active" ? "Deactivate User" : "Activate User"}</button><button className="btn" type="button" disabled={user.systemManaged} onClick={() => setConfirmReset(true)}>Reset Password</button><Link className="btn" href="/admin/users">Kembali ke User List</Link></div>} />
+    <PageBanner eyebrow="USER MANAGEMENT" title={user.employeeName || user.name} description="Detail akun CMS dan akses pengguna." action={<div className="user-detail-actions"><button className="btn" type="button" disabled={!canManageTarget || (user.status !== "Active" && !!user.employeeId && user.employmentStatus !== "Active")} onClick={() => setConfirmStatus(true)}>{user.status === "Active" ? "Deactivate User" : "Activate User"}</button><button className="btn" type="button" disabled={user.systemManaged} onClick={() => setConfirmReset(true)}>Reset Password</button><Link className="btn" href="/admin/users">Kembali ke User List</Link></div>} />
     <section className="panel user-detail-panel">
       <div className="user-detail-heading"><div><p className="eyebrow">ACCOUNT DETAILS</p><h2>{user.employeeName || user.name}</h2><p>{user.employeeCode || "Employee belum tertaut"}</p></div><span className="idp-status-badge" data-tone={user.status === "Active" ? "success" : "danger"}>{user.status === "Active" ? "Active" : "Inactive"}</span></div>
       <div className="user-detail-grid">

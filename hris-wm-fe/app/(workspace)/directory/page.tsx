@@ -83,6 +83,7 @@ export default function DirectoryPage() {
   const canTransfer = permissions.includes("user.manage") || permissions.includes("directory.employees.transfer_branch");
   const canResign = permissions.includes("user.manage") || permissions.includes("directory.employees.resign");
   const canViewEmployment =
+    roles.includes("superitadmin") ||
     roles.includes("superadmin") ||
     roles.includes("hr_staff") ||
     permissions.some((permission) => PRIVILEGED_DIRECTORY_PERMISSIONS.includes(permission));

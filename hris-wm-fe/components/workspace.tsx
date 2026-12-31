@@ -21,7 +21,7 @@ export function navigationForUser(user: User) {
   const canAny = (...keys: string[]) => keys.some((permission) => permissions.has(permission));
   return [
     { group: "EMPLOYEE DATA", label: "Employee Directory", href: "/directory", icon: "users" as const, description: "Cari informasi karyawan.", visible: canAny("directory.employees.read") },
-    { group: "EMPLOYEE DATA", label: "My Profile", href: "/profile", icon: "person" as const, description: "Lihat dan perbarui profil Anda.", visible: canAny("profile.read_self") && !(user.roles ?? []).includes("superadmin") },
+    { group: "EMPLOYEE DATA", label: "My Profile", href: "/profile", icon: "person" as const, description: "Lihat dan perbarui profil Anda.", visible: canAny("profile.read_self") && !(user.roles ?? []).some((role) => role === "superadmin" || role === "superitadmin") },
     { group: "EMPLOYEE SERVICES", label: "Manpower Request", href: "/manpower", icon: "pages" as const, description: "Ajukan atau tinjau kebutuhan tenaga kerja.", visible: canAny("manpower.read_own", "manpower.read_queue", "manpower.review") },
     { group: "TIME MANAGEMENT", label: "Attendance", href: "/attendance", icon: "clock" as const, description: "Lihat kehadiran dan jadwal kerja.", visible: canAny("attendance.read_own", "attendance.review", "attendance.manage") },
     { group: "EMPLOYEE PROGRAMS", label: "WeGrow", href: "/wegrow", icon: "sprout" as const, description: "Ikuti program pengembangan.", visible: canAny("programs.wegrow.read") },
@@ -197,7 +197,8 @@ export function Workspace({ children }: { children: React.ReactNode }) {
                       (link) => activeService(link.slug),
                     )?.label ?? "Workspace");
   const roles = user.roles ?? [];
-  const primaryRole = roles.includes("superadmin") ? "superadmin"
+  const primaryRole = roles.includes("superitadmin") ? "superitadmin"
+    : roles.includes("superadmin") ? "superadmin"
     : roles.includes("hr_staff") ? "hr_staff"
     : roles.includes("ga_staff") ? "ga_staff"
     : roles.includes("line_manager") ? "line_manager"
@@ -259,7 +260,7 @@ export function Workspace({ children }: { children: React.ReactNode }) {
         ? (can("wegrow.read_verification_queue") || can("wegrow.verify") || can("wegrow.configure") ? null : "wegrow.read_verification_queue")
         : null;
   const unauthorized = (pathname === "/manpower/new" && (!(user.roles ?? []).includes("line_manager") || !can("manpower.create"))) || (requiredPermission !== null && !can(requiredPermission));
-  const isAdminAccount = roles.includes("superadmin");
+  const isAdminAccount = roles.includes("superadmin") || roles.includes("superitadmin");
   const isDesktopOnlyOnMobile =
     isMobile &&
     (pathname.startsWith("/admin") ||
@@ -269,10 +270,12 @@ export function Workspace({ children }: { children: React.ReactNode }) {
       ((pathname.startsWith("/manpower") || pathname === "/services/manpower") &&
         (reviewView || !roles.includes("line_manager"))));
   const firstName = user.name.trim().split(/\s+/)[0] || "User";
-  const mobileGreeting = primaryRole === "superadmin" ? "Welcome, Superadmin" : `Hi, ${firstName}!`;
+  const mobileGreeting = primaryRole === "superitadmin" ? "Welcome, Super IT Admin" : primaryRole === "superadmin" ? "Welcome, Superadmin" : `Hi, ${firstName}!`;
   const isHomeRoute = pathname === "/home";
-  const roleDisplayLabel = roles.includes("superadmin")
-    ? "Superadmin"
+  const roleDisplayLabel = roles.includes("superitadmin")
+    ? "Super IT Admin"
+    : roles.includes("superadmin")
+      ? "Superadmin"
     : roles.includes("hr_staff")
       ? "Employee + HR Staff"
       : roles.includes("ga_staff")

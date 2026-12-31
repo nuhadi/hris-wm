@@ -228,6 +228,7 @@ export default function WeGrowPage() {
   const eligibleActivities = activities.filter(isClaimable);
   const isMobile = useIsMobile();
   const canHRWeGrow = Boolean(
+    user?.roles?.includes("superitadmin") ||
     user?.roles?.includes("superadmin") ||
     user?.permissions?.some((p) =>
       ["wegrow.read_verification_queue", "wegrow.verify", "wegrow.configure"].includes(p)

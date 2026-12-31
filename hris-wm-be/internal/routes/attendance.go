@@ -33,7 +33,7 @@ type attendanceShift struct {
 func attendanceRoles(u auth.User) (hr, admin bool) {
 	for _, role := range u.Roles {
 		hr = hr || role == "hr_staff" || role == "hr"
-		admin = admin || role == "superadmin" || role == "admin"
+		admin = admin || role == "superadmin" || role == "superitadmin" || role == "admin"
 	}
 	return hr, admin
 }

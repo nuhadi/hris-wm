@@ -209,7 +209,8 @@ func createUserFromDirectory(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
-	if err = assignRolesTx(c, tx, id, p.Roles); err != nil {
+	actor, _ := current(c)
+	if err = assignRolesTx(c, tx, id, p.Roles, isSuperITAdmin(actor)); err != nil {
 		fail(c, 400, err.Error())
 		return
 	}
@@ -217,7 +218,6 @@ func createUserFromDirectory(c *gin.Context, a *auth.Service) {
 		writeError(c, err)
 		return
 	}
-	actor, _ := current(c)
 	if _, err = tx.ExecContext(c, `INSERT INTO audit_events(id,actor_id,action,module,target_type,target_id,summary) VALUES($1,$2,'user.created','system_admin','user',$3,$4)`, ksuid.New().String(), actor.ID, id, fmt.Sprintf("%s membuat akun %s (%s).", actor.Name, name, email)); err != nil {
 		writeError(c, err)
 		return

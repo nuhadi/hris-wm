@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
 	"github.com/segmentio/ksuid"
+	"golang.org/x/crypto/bcrypt"
 	"hris-wm-be/internal/auth"
 )
 
@@ -292,6 +293,7 @@ func New(a *auth.Service, origins []string) *gin.Engine {
 	admin.GET("/users", func(c *gin.Context) { listUsers(c, a) })
 	admin.GET("/users/eligible-employees", func(c *gin.Context) { eligibleUserEmployees(c, a) })
 	admin.POST("/users", func(c *gin.Context) { createUserFromDirectory(c, a) })
+	admin.POST("/superadmins", requireRole("superitadmin"), func(c *gin.Context) { createSuperadmin(c, a) })
 	admin.POST("/users/:id/resend-activation", func(c *gin.Context) { resendUserActivation(c, a) })
 	admin.GET("/users/:id", func(c *gin.Context) { getUser(c, a, c.Param("id")) })
 	admin.PATCH("/users/:id", func(c *gin.Context) { updateUser(c, a, c.Param("id")) })
@@ -414,6 +416,134 @@ func requirePermission(a *auth.Service, permission string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+func hasRole(u auth.User, role string) bool {
+	for _, r := range u.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+func isSuperITAdmin(u auth.User) bool {
+	return hasRole(u, "superitadmin")
+}
+
+func requireRole(role string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		u, _ := current(c)
+		if !hasRole(u, role) {
+			fail(c, 403, "Akses tidak diizinkan.")
+			return
+		}
+		c.Next()
+	}
+}
+
+func userHasRole(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID, roleKey string) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$1 AND r.role_key=$2)`, userID, roleKey).Scan(&exists)
+	return exists, err
+}
+
+func canManageManagedUser(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, actor auth.User, targetUserID string, managed bool) (bool, string) {
+	targetIsSuperIT, err := userHasRole(ctx, q, targetUserID, "superitadmin")
+	if err != nil {
+		return false, "Gagal memeriksa role user."
+	}
+	if targetIsSuperIT {
+		return false, "User Super IT Admin tidak dapat diubah melalui CMS."
+	}
+	if !managed {
+		return true, ""
+	}
+	if isSuperITAdmin(actor) {
+		targetIsSuperadmin, err := userHasRole(ctx, q, targetUserID, "superadmin")
+		if err == nil && targetIsSuperadmin {
+			return true, ""
+		}
+	}
+	return false, "User system-managed tidak dapat diubah."
+}
+
+func createSuperadmin(c *gin.Context, a *auth.Service) {
+	var p struct {
+		Name     string `json:"name"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if !bind(c, &p) {
+		return
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	p.Email = strings.ToLower(strings.TrimSpace(p.Email))
+	if p.Name == "" || p.Email == "" {
+		fail(c, 400, "Nama dan email wajib diisi.")
+		return
+	}
+	if addr, err := mail.ParseAddress(p.Email); err != nil || addr.Address != p.Email {
+		fail(c, 400, "Format email tidak valid.")
+		return
+	}
+	if len(p.Password) < 12 || len(p.Password) > 72 {
+		fail(c, 400, "Password harus 12-72 karakter.")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(p.Password), bcrypt.DefaultCost)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	tx, err := a.DB.BeginTx(c, nil)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	defer tx.Rollback()
+	id := ksuid.New().String()
+	if _, err = tx.ExecContext(c, `INSERT INTO users(id,name,email,status,system_managed,activation_status,created_at,updated_at) VALUES($1,$2,$3,'Active',true,'sent',now(),now())`, id, p.Name, p.Email); err != nil {
+		if strings.Contains(err.Error(), "users_email_normalized_uq") || strings.Contains(err.Error(), "duplicate") {
+			fail(c, 409, "Email sudah digunakan.")
+			return
+		}
+		writeError(c, err)
+		return
+	}
+	if _, err = tx.ExecContext(c, `INSERT INTO user_auth(user_id,password_hash,must_change_password) VALUES($1,$2,false)`, id, string(hash)); err != nil {
+		writeError(c, err)
+		return
+	}
+	res, err := tx.ExecContext(c, `INSERT INTO user_roles(user_id,role_id,assigned_at) SELECT $1,id,now() FROM roles WHERE role_key='superadmin'`, id)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		fail(c, 500, "Role Superadmin belum tersedia; jalankan migrasi terlebih dahulu.")
+		return
+	}
+	actor, _ := current(c)
+	after, _ := json.Marshal(gin.H{"name": p.Name, "email": p.Email, "roles": []string{"superadmin"}})
+	if _, err = tx.ExecContext(c, `INSERT INTO audit_events(id,actor_id,action,module,target_type,target_id,after_data,summary) VALUES($1,$2,'superadmin.created','system_admin','user',$3,$4,$5)`, ksuid.New().String(), actor.ID, id, after, fmt.Sprintf("%s membuat akun Superadmin %s (%s).", actor.Name, p.Name, p.Email)); err != nil {
+		writeError(c, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		writeError(c, err)
+		return
+	}
+	u, err := scanAdminUser(c, a, id)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(201, envelope{201, "Created", u, nil})
 }
 
 type manpowerRequest struct {
@@ -1281,8 +1411,9 @@ func updateUser(c *gin.Context, a *auth.Service, id string) {
 		fail(c, 404, "User tidak ditemukan.")
 		return
 	}
-	if managed {
-		fail(c, 409, "User system-managed tidak dapat diubah.")
+	actor, _ := current(c)
+	if allowed, msg := canManageManagedUser(c, a.DB, actor, id, managed); !allowed {
+		fail(c, 409, msg)
 		return
 	}
 	var before adminUser
@@ -1332,7 +1463,6 @@ func updateUser(c *gin.Context, a *auth.Service, id string) {
 		writeError(c, err)
 		return
 	}
-	actor, _ := current(c)
 	u, _ := scanAdminUser(c, a, id)
 	beforeData, _ := json.Marshal(before)
 	afterData, _ := json.Marshal(u)
@@ -1345,8 +1475,9 @@ func setUserStatus(c *gin.Context, a *auth.Service, id, status string) {
 		fail(c, 404, "User tidak ditemukan.")
 		return
 	}
-	if managed {
-		fail(c, 409, "User system-managed tidak dapat dinonaktifkan.")
+	actor, _ := current(c)
+	if allowed, msg := canManageManagedUser(c, a.DB, actor, id, managed); !allowed {
+		fail(c, 409, msg)
 		return
 	}
 	var before adminUser
@@ -1372,22 +1503,27 @@ func setUserStatus(c *gin.Context, a *auth.Service, id, status string) {
 	if status == "Inactive" {
 		_, _ = a.DB.ExecContext(c, `DELETE FROM sessions WHERE user_id=$1`, id)
 	}
-	actor, _ := current(c)
 	u, _ := scanAdminUser(c, a, id)
 	beforeData, _ := json.Marshal(before)
 	afterData, _ := json.Marshal(u)
 	_, _ = a.DB.ExecContext(c, `INSERT INTO audit_events(id,actor_id,action,module,target_type,target_id,before_data,after_data,summary) VALUES($1,$2,'user.status_changed','system_admin','user',$3,$4,$5,$6)`, ksuid.New().String(), actor.ID, id, beforeData, afterData, auditDisplaySummary(actor.Name, "user.status_changed", "user", id, u.Name, beforeData, afterData))
 	ok(c, u)
 }
-func assignRolesTx(c *gin.Context, tx *sql.Tx, id string, roles []string) error {
+func assignRolesTx(c *gin.Context, tx *sql.Tx, id string, roles []string, allowSuperadmin bool) error {
 	for _, role := range roles {
 		role = strings.TrimSpace(role)
-		if role == "" || role == "superadmin" {
+		if role == "" || role == "superitadmin" || (role == "superadmin" && !allowSuperadmin) {
 			return errors.New("role tidak valid")
 		}
 		var n int
-		if err := tx.QueryRowContext(c, `SELECT count(*) FROM roles WHERE role_key=$1 AND is_assignable=true`, role).Scan(&n); err != nil {
-			return err
+		if role == "superadmin" && allowSuperadmin {
+			if err := tx.QueryRowContext(c, `SELECT count(*) FROM roles WHERE role_key=$1`, role).Scan(&n); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.QueryRowContext(c, `SELECT count(*) FROM roles WHERE role_key=$1 AND is_assignable=true`, role).Scan(&n); err != nil {
+				return err
+			}
 		}
 		if n != 1 {
 			return fmt.Errorf("role %q tidak tersedia", role)
@@ -1410,17 +1546,19 @@ func setUserRoles(c *gin.Context, a *auth.Service, id string) {
 		fail(c, 404, "User tidak ditemukan.")
 		return
 	}
-	if managed {
-		fail(c, 409, "Role user system-managed tidak dapat diubah.")
+	actor, _ := current(c)
+	if allowed, msg := canManageManagedUser(c, a.DB, actor, id, managed); !allowed {
+		fail(c, 409, msg)
 		return
 	}
+	allowSuperadmin := isSuperITAdmin(actor)
 	tx, err := a.DB.BeginTx(c, nil)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 	defer tx.Rollback()
-	if err = assignRolesTx(c, tx, id, p.Roles); err != nil {
+	if err = assignRolesTx(c, tx, id, p.Roles, allowSuperadmin); err != nil {
 		fail(c, 400, err.Error())
 		return
 	}
@@ -1429,11 +1567,10 @@ func setUserRoles(c *gin.Context, a *auth.Service, id string) {
 		writeError(c, err)
 		return
 	}
-	if err = assignRolesTx(c, tx, id, p.Roles); err != nil {
+	if err = assignRolesTx(c, tx, id, p.Roles, allowSuperadmin); err != nil {
 		fail(c, 400, err.Error())
 		return
 	}
-	actor, _ := current(c)
 	var targetName string
 	if err = tx.QueryRowContext(c, `SELECT name FROM users WHERE id=$1`, id).Scan(&targetName); err != nil {
 		writeError(c, err)
@@ -1483,7 +1620,7 @@ func createRole(c *gin.Context, a *auth.Service) {
 	}
 	p.Name = strings.TrimSpace(p.Name)
 	p.Key = strings.ToLower(strings.TrimSpace(p.Key))
-	if p.Name == "" || p.Key == "" || strings.ContainsAny(p.Key, " \t\r\n") || p.Key == "superadmin" {
+	if p.Name == "" || p.Key == "" || strings.ContainsAny(p.Key, " \t\r\n") || p.Key == "superadmin" || p.Key == "superitadmin" {
 		fail(c, 400, "Nama dan key role valid wajib diisi.")
 		return
 	}
@@ -1555,7 +1692,7 @@ func deleteRole(c *gin.Context, a *auth.Service, id string) {
 		return
 	}
 	actor, _ := current(c)
-	if systemDefault || key == "superadmin" {
+	if systemDefault || key == "superadmin" || key == "superitadmin" {
 		_, _ = tx.ExecContext(c, `INSERT INTO audit_events(id,actor_id,action,module,target_type,target_id,after_data,summary) VALUES($1,$2,'role.delete_rejected','system_admin','role',$3,$4,$5)`, ksuid.New().String(), actor.ID, id, []byte(`{"result":"rejected","reason":"system_default"}`), auditDisplaySummary(actor.Name, "role.delete_rejected", "role", id, name, nil, nil))
 		_ = tx.Commit()
 		fail(c, 409, "System Default role tidak dapat dihapus.")
@@ -1997,8 +2134,8 @@ func setRolePermissions(c *gin.Context, a *auth.Service, id string) {
 		fail(c, 404, "Role tidak ditemukan.")
 		return
 	}
-	if roleKey == "superadmin" {
-		fail(c, 409, "Permission Superadmin tidak dapat diubah.")
+	if roleKey == "superadmin" || roleKey == "superitadmin" {
+		fail(c, 409, "Permission role sistem tidak dapat diubah.")
 		return
 	}
 	old := []string{}
@@ -2062,7 +2199,9 @@ func assignRoleToUsers(c *gin.Context, a *auth.Service, roleID string) {
 		fail(c, 404, "Role tidak ditemukan.")
 		return
 	}
-	if !assignable || roleKey == "superadmin" {
+	actor, _ := current(c)
+	canAssignSuperadmin := roleKey == "superadmin" && isSuperITAdmin(actor)
+	if roleKey == "superitadmin" || (!assignable && !canAssignSuperadmin) {
 		fail(c, 409, "Role ini tidak dapat di-assign.")
 		return
 	}
@@ -2078,8 +2217,8 @@ func assignRoleToUsers(c *gin.Context, a *auth.Service, roleID string) {
 			fail(c, 404, "User tidak ditemukan.")
 			return
 		}
-		if managed {
-			fail(c, 409, "User system-managed tidak dapat diubah.")
+		if allowed, msg := canManageManagedUser(c, tx, actor, userID, managed); !allowed {
+			fail(c, 409, msg)
 			return
 		}
 		if _, err := tx.ExecContext(c, `INSERT INTO user_roles(user_id,role_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, userID, roleID); err != nil {
@@ -2087,7 +2226,6 @@ func assignRoleToUsers(c *gin.Context, a *auth.Service, roleID string) {
 			return
 		}
 	}
-	actor, _ := current(c)
 	after, _ := json.Marshal(p.UserIDs)
 	if _, err = tx.ExecContext(c, `INSERT INTO audit_events(id,actor_id,action,module,target_type,target_id,after_data,summary) VALUES($1,$2,'role.users_assigned','system_admin','role',$3,$4,$5)`, ksuid.New().String(), actor.ID, roleID, after, auditDisplaySummary(actor.Name, "role.users_assigned", "role", roleID, roleName, nil, after)); err != nil {
 		writeError(c, err)

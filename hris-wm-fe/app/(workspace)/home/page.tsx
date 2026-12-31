@@ -83,7 +83,7 @@ export default function HomePage() {
             ? "own"
             : null;
 
-      const canSelfAttendance = !(sessionUser.roles ?? []).includes("superadmin") && perms.has("attendance.read_own");
+      const canSelfAttendance = !(sessionUser.roles ?? []).some((role) => role === "superadmin" || role === "superitadmin") && perms.has("attendance.read_own");
 
       const [dirRes, mpRes, attRes] = await Promise.all([
         canDirectory
@@ -150,7 +150,7 @@ export default function HomePage() {
       perms.has("manpower.read_queue") ||
       perms.has("manpower.review")) &&
     (!isMobile || (user?.roles ?? []).includes("line_manager"));
-  const canSelfAttendance = !!user && !(user.roles ?? []).includes("superadmin") && perms.has("attendance.read_own");
+  const canSelfAttendance = !!user && !(user.roles ?? []).some((role) => role === "superadmin" || role === "superitadmin") && perms.has("attendance.read_own");
   const today = dayNowWIB();
   const yesterday = dayYesterdayWIB();
   const todayShift = attendanceMe?.shifts.find((s) => s.workDate === today);

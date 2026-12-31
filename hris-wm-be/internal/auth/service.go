@@ -303,6 +303,17 @@ func (s *Service) TokenFrom(raw string) string {
 }
 func (s *Service) Health(ctx context.Context) error { return s.DB.PingContext(ctx) }
 func Bootstrap(ctx context.Context, db *sql.DB, email, name, password string) error {
+	return BootstrapWithRole(ctx, db, email, name, password, "superadmin")
+}
+
+func BootstrapWithRole(ctx context.Context, db *sql.DB, email, name, password, roleKey string) error {
+	roleKey = strings.ToLower(strings.TrimSpace(roleKey))
+	if roleKey == "" {
+		roleKey = "superadmin"
+	}
+	if roleKey != "superadmin" && roleKey != "superitadmin" {
+		return fmt.Errorf("unsupported bootstrap role %q (expected superadmin or superitadmin)", roleKey)
+	}
 	if strings.TrimSpace(email) == "" || strings.TrimSpace(name) == "" || len(password) < 12 || len(password) > 72 {
 		return errors.New("provide valid ADMIN_EMAIL, ADMIN_NAME and ADMIN_PASSWORD (12-72 bytes)")
 	}
@@ -330,7 +341,7 @@ func Bootstrap(ctx context.Context, db *sql.DB, email, name, password string) er
 	if _, err = tx.ExecContext(ctx, `INSERT INTO user_auth(user_id,password_hash) VALUES($1,$2)`, id, string(hash)); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO user_roles(user_id,role_id,assigned_at) SELECT $1,id,now() FROM roles WHERE role_key='superadmin'`, id)
+	res, err := tx.ExecContext(ctx, `INSERT INTO user_roles(user_id,role_id,assigned_at) SELECT $1,id,now() FROM roles WHERE role_key=$2`, id, roleKey)
 	if err != nil {
 		return err
 	}
@@ -339,7 +350,7 @@ func Bootstrap(ctx context.Context, db *sql.DB, email, name, password string) er
 		return err
 	}
 	if count != 1 {
-		return errors.New("protected Superadmin role is missing; apply migrations first")
+		return fmt.Errorf("protected %s role is missing; apply migrations first", roleKey)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO wegrow_activities(id,name,category,unit,description,evidence_requirements,mode,created_by)
  VALUES('wg-clock-in-streak','Clock In Streak','Do More','6-day streak','Automatic credit from six valid scheduled Clock In days; OFF days preserve the streak.','Attendance integration','Automatic',$1)

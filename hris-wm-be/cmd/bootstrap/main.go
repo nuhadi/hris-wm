@@ -32,8 +32,12 @@ func main() {
 	if err = db.PingContext(ctx); err != nil {
 		log.Fatal("database unavailable")
 	}
-	if err = auth.Bootstrap(ctx, db, os.Getenv("ADMIN_EMAIL"), os.Getenv("ADMIN_NAME"), os.Getenv("ADMIN_PASSWORD")); err != nil {
+	role := os.Getenv("BOOTSTRAP_ROLE")
+	if role == "" {
+		role = "superadmin"
+	}
+	if err = auth.BootstrapWithRole(ctx, db, os.Getenv("ADMIN_EMAIL"), os.Getenv("ADMIN_NAME"), os.Getenv("ADMIN_PASSWORD"), role); err != nil {
 		log.Fatal(err)
 	}
-	log.Print("Superadmin provisioned. Remove ADMIN_PASSWORD from the environment.")
+	log.Printf("%s provisioned. Remove ADMIN_PASSWORD from the environment.", role)
 }

@@ -414,7 +414,7 @@ export default function AttendancePage() {
   const [correction, setCorrection] = useState({ workDate: dayNow(), type: "IN" as "IN" | "OUT" | "BOTH", requestedTime: "09:00", requestedOutTime: "17:00", reason: "" });
   const isMobile = useIsMobile();
   const can = (permission: string) => !!user?.permissions.includes(permission);
-  const isAdmin = !!user?.roles.some(role => ["admin", "superadmin"].includes(role.toLowerCase()));
+  const isAdmin = !!user?.roles.some(role => ["admin", "superadmin", "superitadmin"].includes(role.toLowerCase()));
   const isHR = !!user?.roles.some(role => ["hr", "hr_staff"].includes(role.toLowerCase()));
   const personalAccess = !!user && (!isAdmin || isHR);
   const managementAccess = !isMobile && (isAdmin || isHR);
